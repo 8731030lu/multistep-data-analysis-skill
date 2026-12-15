@@ -1,0 +1,58 @@
+{
+  "_doc": "Schemas used by the skill. result_schema: final contract written to /app/output/result.json. case_rules: optional agent-written override file /app/work/case_rules.json consumed by pipeline.py.",
+  "result_schema": {
+    "_doc": "Superset schema. Copy every field of the case's own output_contract into result.json; the fields below are the minimum the pipeline always writes.",
+    "case_id": "string, exact id from /input/case.json",
+    "status": "complete | partial | failed (honest, per executed requirements)",
+    "summary": {
+      "objective": "string",
+      "key_findings": ["string with numbers, e.g. 'ANOVA F(2,70)=66.7, p=6e-17'"],
+      "limitations": ["string"]
+    },
+    "results": {
+      "cleaning": ["per-table report: file, rows_raw, rows_cleaned, actions[], outliers, missing_after"],
+      "statistics": {
+        "descriptive": "per-column n/mean/sd/median/q1/q3/min/max/ci95 and per-group summaries",
+        "compare": "group summaries, assumption checks (shapiro/levene), test, decision rule, posthoc",
+        "correlation": "pairs with pearson/spearman r, p, n",
+        "regression": "target, features, coefficients, std_errors, p_values, r_squared, rmse, mae, holdout"
+      },
+      "database": ["per-db: tables with columns/row_count/sample, query_results[]"],
+      "figures": ["file, type, caption, spec, bytes"],
+      "report": "report.md"
+    },
+    "evidence": {
+      "inputs": "file paths + sha256 + bytes + rows",
+      "rules": "the case_rules.json the run used",
+      "change_log": "evidence/change_log.jsonl (rule id, reason, rows before/after per action)",
+      "qc": "qc_report.json content",
+      "environment": "python/library versions, seed, timestamps",
+      "pipeline": "pipeline.py v1"
+    },
+    "uncertainty": ["string: what is approximate, what depends on assumptions"],
+    "anomalies": ["string or object: every failure, unknown, skipped requirement"],
+    "change_log": ["every data-changing action"]
+  },
+  "case_rules": {
+    "_doc": "Optional override file. All keys optional; conservative defaults apply when omitted. Write only what the task explicitly requires.",
+    "primary_table": "file name of the main table (else the largest table is used)",
+    "missing_tokens": ["custom missing tokens, e.g. -999, ND"],
+    "convert_sentinels": "bool (default true when the task mentions missing values)",
+    "per_column": {
+      "column_name": {
+        "missing_tokens": ["tokens"],
+        "outlier_action": "keep | drop | cap"
+      }
+    },
+    "outlier_action": "keep | drop | cap (global default)",
+    "dedupe": {"mode": "exact | key | off", "keys": ["primary key columns"], "keep": "first | last"},
+    "impute": {"method": "median | group_median | constant", "group": "group column", "value": 0},
+    "unit_conversions": {"column": {"factor": 1000, "target_unit": "mg/L"}},
+    "group_col": "column for group comparisons",
+    "measure_cols": ["numeric measure columns"],
+    "statistics": ["compare_groups | correlation | regression"],
+    "regression": {"target": "column"},
+    "figures": [{"type": "compare_groups | scatter | histogram | line | heatmap", "x": "...", "y": "...", "column": "...", "columns": [...], "fit": false}],
+    "sql_queries": ["SELECT ..."]
+  }
+}
