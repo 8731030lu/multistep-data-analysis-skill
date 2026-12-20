@@ -1,130 +1,173 @@
-# Multistep Data Analysis — Full Operating Protocol
+# Multistep Data Analysis — Full Operating Protocol (v2)
 
-Reference for the agent when more detail is needed than SKILL.md carries. The
-deterministic pipeline (pipeline.py) already implements every stage below; use this
-document to understand its outputs, to extend it, or to re-implement stages manually
-if the script is unavailable in the runtime.
+Reference used by the skill when more detail is needed than SKILL.md carries.
+`pipeline.py` implements every stage below; `finalize.py` closes the output
+contract. Use this document to understand outputs, extend the pipeline, or
+re-implement a stage manually if a script is unavailable in the runtime.
 
 ## 1. Input inventory
 
 At execution time the case lives in /input: case.json, task.md, and the material
-files (CSV/TSV/Excel/JSON/SQLite) plus possibly a data dictionary. The pipeline
-walks /input recursively and classifies files by extension and content. Actual file
-content is the source of truth: verify a file is really SQLite by its header bytes,
-never by its name.
+files (CSV/TSV/Excel/JSON/SQLite), possibly with a data dictionary and an
+output-contract or interface document. The pipeline walks /input recursively and
+classifies files by extension and content (SQLite verified by header bytes, never
+by file name). Every input file hash (sha256) is recorded in evidence.
 
 ## 2. Import rules
 
-- Encodings tried in order: utf-8-sig, utf-8, gb18030, latin-1; the chosen encoding
-  is recorded in evidence.
+- Encodings tried in order: utf-8-sig, utf-8, gb18030, latin-1; chosen encoding recorded.
 - CSV/TSV delimiter sniffed from the first 4 KB; separators , ; \t | supported.
-- All columns are first read as strings so that missing-value tokens are counted
-  BEFORE numeric coercion; numeric coercion is applied per column when >= 80% of
-  non-missing cells parse as numbers.
-- Excel requires pandas + openpyxl; if unavailable, the failure is recorded, not
-  faked.
-- JSON data files are loaded as records; config-like JSON (name contains rule,
-  config, contract, schema, meta) is skipped as data.
+- All columns are read as strings first so missing-value tokens are counted BEFORE
+  numeric coercion; a column becomes numeric when >= 80% of non-missing cells parse.
+- Excel requires pandas + openpyxl; unavailable -> failure recorded, not faked.
+- JSON data files load as records; config-like JSON (name contains rule, config,
+  contract, schema, meta, interface) is skipped as data.
+- Multiple data files are all cleaned; statistics run on the primary table
+  (rules.primary_table or the largest table).
 
-## 3. Cleaning rules (defaults, all logged)
+## 3. Cleaning rules and provenance (all logged)
 
-- Missing tokens mapped to NaN: "", "NA", "N/A", "NaN", "null", "NULL", "None",
-  "-", "--", "ND", "#N/A", Chinese equivalents. Custom tokens come from
-  case_rules.json or the data dictionary.
-- Sentinel numeric codes (-999, 9999, -99, ...) are flagged; they are converted to
-  NaN only when the task mentions missing values (and pipeline default
-  convert_sentinels=true) or the rules/dictionary name them. Otherwise they are kept
-  and reported.
+- Missing tokens -> NaN: "", NA, N/A, NaN, null, None, -, --, ND, #N/A and Chinese
+  equivalents, plus rules.missing_tokens and dictionary missing codes when the task
+  mentions missing values.
+- Sentinel numeric codes (-999, 9999, -99, ...) are flagged; converted to NaN only
+  when the task mentions missing values or rules authorize it.
 - Exact duplicates: reported always; removed (keep first) only when the task asks
-  for deduplication. Key-based dedupe: mode=key with keys and keep=first|last.
-  Near duplicates (after case/whitespace/full-width normalization) are reported only.
-- Outliers: IQR 1.5 and MAD 3.5 flags, computed on numeric columns with > 8
-  observations and > 10 distinct values. Default action: keep + flag. Rules may
-  choose drop or cap (winsorize at IQR bounds). Every action records rows affected.
-- Imputation: never automatic. Only median / group-median / constant when the task
-  or rules order it; the rule, method and filled counts are logged.
-- Unit conversion: only via rules {col: {factor, target_unit}}; a new column
-  <col>_<unit> is created, the original is preserved, the mapping is logged.
-- Every cleaning step records rows_before/rows_after and the surviving row count is
-  verified by the QC stage (row conservation check).
+  for deduplication. Key dedupe: mode=key with keys + keep. Near duplicates after
+  case/whitespace/full-width normalization are reported only.
+- Outliers: IQR 1.5 union MAD 3.5 on numeric columns with > 8 observations and
+  > 10 distinct values; default action keep + flag; rules may choose drop or cap.
+- Imputation only when rules order median / group_median / constant.
+- Unit conversion only via rules {col: {factor, target_unit}} -> new column
+  <col>_<target>, original column preserved.
+- Provenance written by the pipeline:
+  - data/<name>_cleaned.csv keeps `_row_id` (1-based original row number) and
+    `_flag_outlier_<col>` (0/1) columns for flagged columns;
+  - evidence/case_rules.json      rules actually used;
+  - evidence/change_log.jsonl     one entry per action (rule, reason, counts, row ids);
+  - evidence/cleaning_changes.csv cell-level ledger: table,row_id,column,original,
+    cleaned,rule_id,reason (missing tokens, sentinels, imputation, winsorizing);
+  - evidence/field_mapping.csv    table,column,role(id/group/measure/other),dtype,
+    unit,dictionary_description,outlier_flag_column;
+  - evidence/task_analysis.json   language, task keyword mentions, column-role design,
+    contract fields seen.
+- Row conservation is checked: raw rows - dropped rows = cleaned rows.
 
-## 4. Statistics stage
+## 4. Task-to-design derivation
 
-Operates on the primary table (largest, or rules.primary_table). Column roles:
-- group_col: explicit rules value, else the categorical/numeric column with 2-12
-  (numeric) or 2-20 (categorical) unique values that is not an ID column.
-- measure_cols: explicit rules value, else numeric non-ID columns.
-- ID columns are detected by name pattern (id/idx/no/编号/序号) or by being unique
-  and monotonic; they are excluded from measures.
+- Columns whose names appear in task.md (exact token or underscore->space) are
+  "mentioned". Mentioned categorical columns win the group_col choice; otherwise
+  categorical beats low-cardinality numeric. ID-like columns are excluded.
+- Measures: rules.measure_cols > mentioned numeric columns > all numeric
+  candidates. The group column is never a measure. When several measures are
+  compared, each gets its own test and Benjamini-Hochberg q values (p_bh).
+- Regression target: rules.regression.target > column named near predict/regress/
+  预测/回归/拟合 in the task > mentioned numeric > name heuristic > last numeric.
+- Any residual ambiguity is written to run_summary.md under "NEEDS YOUR DECISION"
+  and to result.uncertainty, so the agent can confirm in one step.
 
-Assumption checks recorded per comparison: Shapiro-Wilk per group, Levene (median
-centered). Test selection and post-hoc follow the decision table in stats_guide.md.
-All p-values, effect sizes and CIs are computed by code; scipy is used when present
-with numpy-only fallbacks of the same formulas.
+## 5. Statistics
 
-## 5. Figures stage
+Descriptive: n, missing, mean, sd, median, Q1, Q3, min, max, 95% CI (t-based).
+Decision table for group comparison (alpha = 0.05):
+| Design | Checks | Test | Post-hoc |
+|-|-|-|-|
+| 2 groups normal + homoscedastic | Shapiro per group, Levene | Student t | — |
+| 2 groups normal, heteroscedastic | as above | Welch t | — |
+| 2 groups, any non-normal | Shapiro | Mann-Whitney U | — |
+| >=3 groups normal + homoscedastic | Shapiro, Levene | one-way ANOVA | Tukey HSD |
+| >=3 groups otherwise | — | Kruskal-Wallis | Dunn + Bonferroni |
+Effect sizes: Cohen's d, rank-biserial r, eta-squared (ANOVA), epsilon-squared
+(Kruskal-Wallis). Correlation: Pearson + Spearman with p and pairwise n.
+Regression: OLS with intercept; coefficients, SE, p, R2, RMSE, MAE, n; 70/30
+holdout (fixed seed) when n >= 80 and prediction is requested.
+Scipy is used when available; numpy-only fallbacks implement the same formulas.
 
-Chart type chosen by the rules table in chart_guide.md, driven by task keywords and
-explicit rules.figures entries. Outputs: figures/figNN_<type>.png (150 dpi) plus a
-caption .txt per figure. Figure metadata (variables, n, method) is recorded in
-result.json results.figures.
+## 6. Figures and SQLite
 
-## 6. SQLite stage
+- Figures decided from the task + data shape: compare_groups (box + points),
+  scatter (fit line only if regression/drawn), histogram, line, annotated heatmap.
+  Each figure: figures/figNN_<type>.png (150 dpi) + .caption.txt with variables,
+  n and test result.
+- SQLite: read-only connection, tables + PRAGMA table_info + row counts + 5-row
+  samples; SQL from rules.sql_queries and from fenced ```sql blocks in task.md;
+  results to database/<db>_qN.csv; failures recorded as anomalies.
 
-For each database file: read-only connection, list tables and PRAGMA table_info,
-row counts, 5-row samples. Queries come from rules.sql_queries and from fenced SQL
-blocks in task.md; results are written to database/<db>_qN.csv and summarized in
-result.json. Connection and query failures are recorded as anomalies and also
-reported in the result — never hidden.
+## 7. Report, result.json, finalize
 
-## 7. Outputs layout (written by the pipeline)
+report.md sections: objective, data inventory, cleaning summary, statistical
+results (Markdown tables, ~4 significant digits), figures, database results,
+quality checks, anomalies/limitations, reproducibility, and (appended by finalize)
+the contract checklist. Language follows the task (Chinese or English).
+
+result.json minimum: case_id, status, summary{objective,key_findings,limitations},
+results{cleaning,statistics,database,figures,report}, evidence{inputs,rules,
+change_log,cleaning_changes,qc,environment,pipeline}, uncertainty, anomalies,
+change_log, contract_checklist. Every field named by the case's output_contract is
+placed at the top level.
+
+finalize.py:
+1. discovers contract fields from case.json keys (output_contract/contract/
+   result_fields/required_fields/output_fields/expected_output) AND from separate
+   contract/interface/deliverables files (*.json, *.md, *.txt, *.yaml) under /input;
+2. fills missing top-level fields from computed outputs via aliases (cleaned_data,
+   figures, statistics, report, ...);
+3. validates: case_id matches, report exists, figure and referenced paths exist,
+   contract fields non-null; writes evidence/final_validation.json and appends the
+   contract checklist to report.md;
+4. status stays honest: unresolved required fields -> status partial + anomaly.
+
+## 8. Outputs layout
 
     /app/output/
-      result.json                  assembled contract (case_id + status + ...)
-      report.md                    report with programmatically inserted numbers
-      run_summary.md               short summary for the agent to review
-      statistics.json              all computed statistics
-      data/<name>_cleaned.csv      cleaned tables
-      figures/figNN_<type>.png     figures + .caption.txt
-      database/<db>_qN.csv         query results
+      result.json              contract-complete structured result
+      report.md                bilingual report with programmatic numbers + checklist
+      run_summary.md           short summary + NEEDS YOUR DECISION items + next steps
+      statistics.json          all computed statistics
+      data/<name>_cleaned.csv  cleaned tables (_row_id, outlier flags preserved)
+      figures/figNN_<type>.png (+ .caption.txt)
+      database/<db>_qN.csv     SQL query results
       evidence/
-        input_snapshot.json        files found, dictionary, task keywords
-        cleaning_rules.json        the rules the run actually used
-        change_log.jsonl           every data-changing action with reason and counts
-        environment.json           python/library versions, seed, timestamps
-        qc_report.json             QC checks and pass/fail
-        run_log.txt                stage statuses and anomalies
+        input_snapshot.json    files found, dictionary, task keywords
+        task_analysis.json     language, mentions, column-role design, contract fields
+        cleaning_rules.json    rules actually used
+        change_log.jsonl       action-level log (rule, reason, counts, row ids)
+        cleaning_changes.csv   cell-level provenance (row_id, original, cleaned, rule)
+        field_mapping.csv      column roles, dtype, unit, dictionary description
+        environment.json       python/library versions, seed, timestamps
+        qc_report.json         QC checks and pass/fail
+        final_validation.json  contract validation (written by finalize.py)
+        run_log.txt            stage statuses and anomalies
 
-## 8. Degenerate inputs — required behavior
+## 9. Degenerate inputs — required behavior
 
 | Situation | Behavior |
 |-|-|
-| Empty table (0 rows) | recorded as anomaly; other stages continue; status partial |
+| Empty table (0 rows) | anomaly recorded; other stages continue; status partial |
 | Empty /input or no data files | result.json still written, status partial, limits named |
-| Missing column referenced by rules | anomaly recorded; that rule skipped; other rules applied |
-| Mixed-type / non-numeric measure column | comparison skipped with anomaly; descriptive stats on valid columns only |
+| Missing column referenced by rules | anomaly recorded; that rule skipped; others applied |
+| Mixed-type / non-numeric measure | comparison skipped with anomaly; descriptive on valid columns |
 | Undecodable file | encoding fallbacks exhausted -> anomaly; file excluded with note |
 | SQLite connect/query failure | error recorded per query; other queries still run |
-| Missing library (pandas/scipy/matplotlib) | capability flags degrade gracefully; failures recorded, not faked |
+| Missing library | capability flags degrade; failures recorded, not faked |
+| Unfillable contract field | left null, listed in final_validation.json missing, status partial |
 
-## 9. Gap-filling scripts (write one per gap, keep as evidence)
+## 10. Gap-filling scripts
 
-Pattern:
     cat > /app/work/gap_N.py <<'EOF'
-    <imports; read cleaned CSV from /app/output/data/; compute; write results>
+    # read cleaned CSV from /app/output/data/; compute; write results
     EOF
     python3 /app/work/gap_N.py
-Keep the script in /app/work and reference it in result.json evidence.scripts.
-Use only libraries from the scientific-python toolset (numpy, pandas, scipy,
-matplotlib) or the Python standard library (sqlite3, csv, json, statistics, math).
+Keep the script and reference it in result.json (evidence or the contract field
+it produces). Use numpy/pandas/scipy/matplotlib or the standard library.
 
-## 10. Finalization checklist
+## 11. Finalization checklist
 
 - [ ] result.json parses; case_id equals the case's id exactly
-- [ ] status honest: complete only if all task requirements were executed
-- [ ] every output_contract field present (copy the contract's field names)
+- [ ] finalize.py reports missing = [] (or status partial with the gap named)
+- [ ] every output_contract field present and non-null
 - [ ] every referenced artifact exists on disk
 - [ ] report.md numbers match statistics.json / database query files
-- [ ] change_log.jsonl explains every data change; nothing dropped silently
+- [ ] change_log.jsonl and cleaning_changes.csv explain every data change
 - [ ] anomalies list every failure, unknown, or skipped requirement
 - [ ] no credentials, no fabricated data, no fabricated versions

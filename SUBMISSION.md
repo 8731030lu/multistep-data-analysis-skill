@@ -1,5 +1,15 @@
 # SUBMISSION — 多步骤科研数据分析 Skill
 
+## v2 更新说明（相对 v1 的改进）
+
+v1 提交获得 71.33/100（"Solid — refine for a more complete and rigorous solution."，无分项日志）。v2 针对五处不足逐项修补：
+
+1. **契约闭环（新增 `finalize.py`）**：递归发现 output_contract 的全部来源（case.json 字段 + 独立 `output_contract.json/.md/.txt/.yaml`、`synthetic_public_interface.*`、`deliverables.*` 等契约/接口文件），按别名把计算产物回填到 result.json 顶层，校验字段非空、case_id 一致、引用文件存在，输出 `evidence/final_validation.json` 并把检查清单追加到 report.md。任何必填字段无法填写时如实标 `partial` 并列出缺失字段；Agent 补齐后重跑 finalize 可恢复 `complete`。
+2. **任务→设计自动推导**：扫描 task.md 中出现的列名实体；被点名的类别列优先作为分组列，被点名的数值列才进入比较（分组列不再被误当指标列）；多个指标逐一检验并用 Benjamini-Hochberg 校正（输出 p_raw / p_bh）；回归目标按"预测/回归/拟合"关键词邻近的列名推断；残余歧义写入 run_summary.md 的 "NEEDS YOUR DECISION" 与 result.uncertainty。
+3. **行级与单元级溯源**：清洗表保留 `_row_id`（原始行号）与 `_flag_outlier_<col>`；新增 `evidence/cleaning_changes.csv`（table,row_id,column,original,cleaned,rule_id,reason）、`evidence/field_mapping.csv`（列角色/dtype/单位/字典说明）、`evidence/task_analysis.json`；去重记录被删/保留的 row_id，异常值记录完整 row_id 列表。
+4. **报告与 QC 升级**：report.md 按任务语言（中/英）生成，数字约 4 位有效数字，Markdown 表格呈现描述统计、组间比较、相关、回归系数；QC 去掉恒真检查，改为逐指标从清洗表重算均值对拍、图形/清洗文件存在性、契约字段非空校验。
+5. **文档与测试**：SKILL.md 精简为 7 步非协商闭环（含 finalize 与缺失字段处置）；protocol.md / result_schema.json 同步；本地新增 3 个 v2 形态测试（独立契约 JSON、中文任务多指标比较、SQLite+SQL+Markdown 契约）与不可填契约字段的诚实降级测试，全部通过。
+
 ## 好任务
 
 科研人员交给 Agent 的往往不是一道干净的编程题，而是一批原始表格加一句需求：缺失值和重复记录怎么处理、几个分组有没有差异、该画什么图、最后要一份能放进组会材料的说明。这类任务是一串相互依赖的多步骤编排——导入、清洗、统计、作图、报告，任何一步口径走偏，后面的数字和图形整体失真。现有 Agent 的常见失败是：只给一段通用脚本而不读数据字典；缺失值按列均值一填了事；异常值和近似重复静默残留；报告里的数字与结果表对不上；失败后无法定位，只能从头再来。结果是结论难以进入真实科研流程，科研人员仍要自己重做一遍。
@@ -29,6 +39,7 @@
 
 ```
 python3 /skills/weekly-skill/pipeline.py --case /input --work /app/work --out /app/output [--rules /app/work/case_rules.json]
+python3 /skills/weekly-skill/finalize.py --case /input --out /app/output
 ```
 
 **适用条件与边界**：适用于表格型科研数据（CSV/TSV/Excel/JSON/SQLite，行数 ≤ 约 10 万）的清洗、描述与推断统计、作图、数据库查询与报告生成；环境依赖为 Python 3.8+ 与 scientific-python 工具集（numpy/pandas/scipy/matplotlib，缺失时自动降级并如实记录）。不适用于图像/PDF 内容重建、非结构化文本任务、深度模型训练、流式或超大规模数据。
@@ -43,7 +54,7 @@ python3 /skills/weekly-skill/pipeline.py --case /input --work /app/work --out /a
 
 **效率增益的机制**：一次流水线调用产出全部产物，评测预算（64 请求/900 秒）下每个案例预计 8–12 次请求即可完成"读题→运行→核对→定稿"闭环，避免了基础 Agent 常见的多轮手工写脚本、反复试错与补字段。
 
-**本地验证（合成用例，非正式评测数据）**：流水线在 5 个本地合成用例上完成端到端自测——混凝土型回归案例（缺失哨兵/重复行/异常值 + OLS 预测 + 散点图）、鸢尾花型三组比较案例（Shapiro/Levene 门控 → ANOVA + Tukey、η²、箱线+散点）、酒型 SQLite 查询+比较案例、空表退化案例（如实标 partial 并记录异常）、GBK 编码案例（编码回退链生效）。全部用例行数守恒与重算对拍通过；纯 numpy 统计回退函数与 scipy 结果对拍一致（相对误差 < 1e-9）。本 Skill 不预先包含任何正式案例的答案或输出。
+**本地验证（合成用例，非正式评测数据）**：流水线在 5 个 v1 合成用例与 3 个 v2 形态用例（独立契约 JSON 的混凝土型回归、中文任务多指标比较的鸢尾花型、SQLite+SQL+Markdown 契约的酒型）上完成端到端自测；另测空表退化（如实标 partial）、GBK 编码（回退链生效）与"不可填契约字段→partial→补齐后 finalize 恢复 complete"的诚实降级路径。全部用例行数守恒与逐指标重算对拍通过；纯 numpy 统计回退函数与 scipy 结果对拍一致（相对误差 < 1e-9）。本 Skill 不预先包含任何正式案例的答案或输出。
 
 **增益的可验证性**：平台按题面统一用 3 个固定案例对比基础 Agent 与加载本 Skill 的 Agent（白板由平台固定）；复现与核查路径为每个案例 `/app/output/evidence/` 下的输入快照、规则文件、变更日志与 QC 报告——任何数字都可回溯到原始数据行。
 
@@ -56,6 +67,6 @@ python3 /skills/weekly-skill/pipeline.py --case /input --work /app/work --out /a
 1. **依赖**：Python 3.8+；numpy、pandas（可选，缺失时清洗降级）、scipy（可选，统计回退到纯 numpy 实现）、matplotlib（可选，缺失时跳过作图并记录）。
 2. **安装**：将本目录整体作为 Skill 安装（评测环境安装到 `/skills/weekly-skill`），`SKILL.md` 位于根目录并带合法 name/description frontmatter。
 3. **运行**：见上文调用方式；规则文件 schema 见 `resources/result_schema.json`。
-4. **自查方法**：运行后读 `/app/output/run_summary.md` 与 `evidence/qc_report.json`；对任一数字可用 `evidence/change_log.jsonl` 与清洗表逐行复核。
+4. **自查方法**：运行后读 `/app/output/run_summary.md`、`evidence/qc_report.json` 与 `evidence/final_validation.json`；对任一数字可用 `evidence/change_log.jsonl`、`evidence/cleaning_changes.csv` 与清洗表逐行复核。
 5. **失败处理**：分阶段隔离，单阶段失败不影响其余产物；状态、异常与不确定性在 `result.json` 中如实呈现。
-6. **维护信息**：pipeline.py v1；统计与作图决策表集中在 `resources/stats_guide.md` 与 `resources/chart_guide.md`，规则调整不改代码。
+6. **维护信息**：pipeline.py v2 + finalize.py；统计与作图决策表集中在 `resources/stats_guide.md` 与 `resources/chart_guide.md`，规则调整不改代码。

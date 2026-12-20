@@ -42,4 +42,10 @@ are filled from computed output; never type a number by hand into a report.
 
 ## 9. Reproducibility
 - the exact pipeline command, input hashes, library versions, seed,
-  pointers to evidence/ (change log, rules, QC)
+  pointers to evidence/ (change log, cleaning changes, rules, QC, final validation)
+
+## 10. Contract checklist (appended by finalize.py)
+- table of every output_contract field with filled=yes/no and its source
+  (case.json / contract file / auto-fill alias); missing fields are named in
+  anomalies and force status=partial
+
