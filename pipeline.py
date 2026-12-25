@@ -413,44 +413,6 @@ def shapiro_w(x):
     return None
 
 
-def skew_kurt(x):
-    """Sample skewness and excess kurtosis (moment estimators)."""
-    x = _arr(x)
-    n = len(x)
-    if n < 4:
-        return 0.0, 0.0
-    sd = float(np.std(x, ddof=1))
-    if sd == 0:
-        return 0.0, 0.0
-    z = (x - float(np.mean(x))) / sd
-    return float(np.mean(z ** 3)), float(np.mean(z ** 4) - 3.0)
-
-
-def normality_check(x, n_shapiro_max=5000):
-    """Normality decision used by the assumption gate. Shapiro-Wilk for
-    n <= n_shapiro_max; for larger samples Shapiro rejects trivial deviations,
-    so |skew| <= 1 and |excess kurtosis| <= 2 are used (CLT regime)."""
-    x = _arr(x)
-    n = len(x)
-    if n < 3:
-        return {"n": int(n), "p": None, "normal_ok": True, "method": "insufficient n"}
-    if n > n_shapiro_max:
-        sk, ku = skew_kurt(x)
-        ok = abs(sk) <= 1.0 and abs(ku) <= 2.0
-        return {"n": int(n), "skew": sk, "excess_kurtosis": ku,
-                "normal_ok": bool(ok), "method": "skew/kurtosis (n>%d)" % n_shapiro_max}
-    w = shapiro_w(x)
-    if w is None:
-        sk, ku = skew_kurt(x)
-        ok = abs(sk) <= 1.0 and abs(ku) <= 2.0
-        return {"n": int(n), "skew": sk, "excess_kurtosis": ku,
-                "normal_ok": bool(ok), "method": "skew/kurtosis fallback"}
-    out = dict(w)
-    out["normal_ok"] = bool(w["p"] >= 0.05)
-    out["method"] = "shapiro"
-    return out
-
-
 def levene_test(groups):
     if _sp is not None:
         gs = [_arr(g) for g in groups]
@@ -628,19 +590,12 @@ def ols_fit(X, y):
         se = np.sqrt(np.diag(cov))
         tvals = beta / se
         pvals = [float(min(1.0, 2.0 * t_sf(abs(float(tv)), dof))) for tv in tvals]
-        tcrit = float(t_ppf(0.975, dof)) if dof > 0 else 1.96
-        ci_lo = [float(b - tcrit * s) for b, s in zip(beta, se)]
-        ci_hi = [float(b + tcrit * s) for b, s in zip(beta, se)]
     except Exception:
         se = [float("nan")] * (p + 1)
         pvals = [float("nan")] * (p + 1)
-        ci_lo = [None] * (p + 1)
-        ci_hi = [None] * (p + 1)
     out.update({
         "intercept": float(beta[0]), "coefficients": [float(b) for b in beta[1:]],
         "std_errors": [float(s) for s in se[1:]], "p_values": pvals[1:],
-        "ci95_low": ci_lo[1:], "ci95_high": ci_hi[1:],
-        "intercept_ci95": [ci_lo[0], ci_hi[0]],
         "r_squared": float(r2), "rmse": float(rmse), "mae": float(mae), "df": dof,
     })
     return out
@@ -774,8 +729,7 @@ def task_mentions(task_text, case):
         "missing": has("missing", "缺失", "nan", "n/a", "缺少", "空值", "处理缺失"),
         "outlier": has("outlier", "异常值", "异常点", "离群", "outlier"),
         "compare": has("compare", "comparison", "difference", "differ", "significant",
-                       "significance", "between groups", "across groups", "groups",
-                       "group difference", "group comparison", "effect of", "test whether",
+                       "significance", "group", "effect of", "test whether",
                        "差异", "比较", "显著", "差别", "区别", "是否相同", "影响", "组间"),
         "correlation": has("correlat", "association", "relationship", "related", "相关", "关联"),
         "regression": has("regress", "predict", "fit a model", "linear model", "estimate",
@@ -784,14 +738,6 @@ def task_mentions(task_text, case):
         "visualize": has("plot", "chart", "figure", "graph", "visuali", "histogram", "scatter",
                          "boxplot", "box plot", "图", "可视化", "绘图"),
         "database": has("sql", "query", "database", "sqlite", "select ", "查询", "数据库"),
-        "join": has("join", "merge", "combine", "link", "mapping", "关联", "合并", "拼接",
-                    "连接", "匹配", "跨表"),
-        "paired": has("paired", "before and after", "before-after", "before vs after",
-                      "pre-post", "pre/post", "pre and post", "repeated measure", "same subject",
-                      "配对", "前后", "自身对照", "重复测量", "同一批"),
-        "categorical": has("chi-square", "chi square", "chisquare", "chi2", "fisher",
-                           "contingency", "association between", "categorical association",
-                           "test of association", "卡方", "列联", "四格表", "构成比", "关联性"),
         "report": has("report", "summary", "报告", "总结", "说明"),
     }
 
@@ -915,41 +861,6 @@ def load_table(path, run):
         return df, meta
     except Exception as e:
         run.note_anomaly({"file": path, "stage": "import", "error": str(e)})
-        return None, meta
-
-
-def load_sqlite_table(db_path, run):
-    """If a case ships only a SQLite database, read its largest table into a
-    DataFrame so cleaning/statistics/figures can still run on it."""
-    meta = {"path": db_path, "sha256": sha256_file(db_path), "bytes": os.path.getsize(db_path),
-            "loader": "sqlite", "encoding": None, "delimiter": None}
-    try:
-        if not is_sqlite(db_path):
-            return None, meta
-        uri = "file:" + db_path.replace("\\", "/") + "?mode=ro"
-        con = sqlite3.connect(uri, uri=True)
-        tables = [r[0] for r in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-        if not tables:
-            con.close()
-            return None, meta
-        best, best_n = None, -1
-        for t in tables:
-            n = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
-            if n > best_n:
-                best, best_n = t, n
-        df = pd.read_sql_query(f'SELECT * FROM "{best}"', con)
-        con.close()
-        df = df.astype(object).where(pd.notna(df), "")
-        df = _map_df(df, lambda v: "" if v is None else str(v))
-        df.columns = [str(c).strip() for c in df.columns]
-        meta["loader"] = f"sqlite(table={best})"
-        meta["sqlite_table"] = best
-        meta["rows_raw"] = int(len(df))
-        meta["columns_raw"] = list(df.columns)
-        return df, meta
-    except Exception as e:
-        run.note_anomaly({"stage": "import", "file": db_path, "error": str(e)})
         return None, meta
 
 
@@ -1305,25 +1216,16 @@ def clean_table(df, meta, run, mentions, dictionary):
         mad = (s - med).abs().median()
         if iqr <= 0 and mad <= 0:
             continue  # constant-ish column: outlier flags are meaningless
-
-        def _is_outlier(v):
-            if isinstance(v, float) and math.isnan(v):
-                return False
-            iqr_out = iqr > 0 and (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr)
-            mad_out = mad > 0 and abs(v - med) > 3.5 * 1.4826 * mad
-            # conservative: require agreement of both robust rules when both exist
-            if iqr > 0 and mad > 0:
-                return bool(iqr_out and mad_out)
-            return bool(iqr_out or mad_out)
-
-        flags = df[col].map(_is_outlier)
+        flags = df[col].map(lambda v: False if (isinstance(v, float) and math.isnan(v))
+                            else (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr or
+                                  (mad > 0 and abs(v - med) > 3.5 * 1.4826 * mad)))
         n_flags = int(flags.sum())
         if n_flags:
             df["_flag_outlier_" + col] = flags.astype(int).values
             row_ids = [int(x) for x in df.loc[flags, "_row_id"].tolist()]
             outlier_report[col] = {"n_flags": n_flags, "row_ids": row_ids[:500],
                                    "row_ids_total": n_flags,
-                                   "method": "IQR(1.5) and MAD(3.5) agreement (single rule when only one defined)"}
+                                   "method": "IQR(1.5) union MAD(3.5)"}
     rep["outliers"] = outlier_report
     action = rules.get("outlier_action") or "keep"
     if outlier_report and action in ("drop", "cap"):
@@ -1522,21 +1424,17 @@ def infer_regression_target(df, run, task_text, case):
     mentioned = extract_mentioned_columns(text, cands)
     kws = ("predict", "prediction", "regress", "fit", "estimate", "model",
            "预测", "回归", "拟合", "估计", "模型")
-    best = None  # ((keyword_pos, column_pos), column)
-    for kw in kws:
-        for m in re.finditer(re.escape(kw), text, re.IGNORECASE):
-            seg = text[m.end():m.end() + 120].lower().replace("_", " ")
-            for c in mentioned:
-                cn = str(c).lower().replace("_", " ")
-                mm = re.search(r"(?<![a-z0-9])" + re.escape(cn) + r"(?![a-z0-9])", seg)
-                if mm:
-                    key = (m.start(), mm.start())
-                    if best is None or key < best[0]:
-                        best = (key, c)
-    if best is not None:
-        return best[1]
-    # 2) fuzzy token overlap: phrase right after a predict/regress keyword vs
-    #    normalized column-name tokens (handles long real names with units)
+    for c in mentioned:
+        cl = str(c).lower()
+        cn = cl.replace("_", " ")
+        for kw in kws:
+            for m in re.finditer(re.escape(kw), text, re.IGNORECASE):
+                seg = text[m.end():m.end() + 100].lower().replace("_", " ")
+                if re.search(r"(?<![a-z0-9])" + re.escape(cn) + r"(?![a-z0-9])", seg):
+                    return c
+    # fuzzy token overlap: phrase right after a predict/regress keyword vs
+    # normalized column-name tokens (handles long real names with units, e.g.
+    # "concrete compressive strength" -> "Concrete compressive strength(MPa, ...)")
     stop_toks = {"of", "in", "a", "an", "the", "component", "kg", "mixture",
                  "mpa", "megapascals", "day", "days", "per", "and", "or", "to", "by"}
     best_fuzzy = None
@@ -1559,7 +1457,6 @@ def infer_regression_target(df, run, task_text, case):
                         best_fuzzy = (score, c)
     if best_fuzzy is not None:
         return best_fuzzy[1]
-    # 3) name heuristic before the mentioned-columns fallback
     for c in df.columns:
         if str(c).startswith("_"):
             continue
@@ -1627,52 +1524,33 @@ def run_compare(df, group_col, measure_col, run):
         res.setdefault("group_summary", {})[lb] = {
             "n": int(len(groups[lb])), "mean": float(m), "ci95": [float(lo), float(hi)],
             "median": float(np.median(groups[lb])), "sd": float(np.std(groups[lb], ddof=1))}
-    normals = {lb: normality_check(groups[lb]) for lb in labels if len(groups[lb]) >= 3}
-    res["assumptions"] = {
-        "normality": normals,
-        "shapiro": {lb: ({"w": v.get("w"), "p": v.get("p"), "n": v.get("n")}
-                         if v.get("method") == "shapiro" else None)
-                    for lb, v in normals.items()},
-        "levene": None}
+    normals = {lb: shapiro_w(groups[lb]) for lb in labels if len(groups[lb]) >= 3}
+    res["assumptions"] = {"shapiro": normals, "levene": None}
     lev = levene_test([groups[lb] for lb in labels])
     res["assumptions"]["levene"] = lev
-    normal_ok = all(v.get("normal_ok", True) for v in normals.values())
+    normal_ok = all(v is None or v["p"] >= 0.05 for v in normals.values())
     homog_ok = lev is None or lev["p"] >= 0.05
-    alt = None
     if k == 2:
-        x1, x2 = groups[labels[0]], groups[labels[1]]
         if not normal_ok:
-            test = mann_whitney_u(x1, x2)
-            alt = welch_ttest(x1, x2) if not homog_ok else student_ttest(x1, x2)
+            test = mann_whitney_u(groups[labels[0]], groups[labels[1]])
         elif not homog_ok:
-            test = welch_ttest(x1, x2)
-            alt = mann_whitney_u(x1, x2)
+            test = welch_ttest(groups[labels[0]], groups[labels[1]])
         else:
-            test = student_ttest(x1, x2)
-            alt = mann_whitney_u(x1, x2)
+            test = student_ttest(groups[labels[0]], groups[labels[1]])
         res["test"] = test
         res["decision"] = {"normal_ok": bool(normal_ok), "homoscedastic_ok": bool(homog_ok),
-                           "rule": "non-normal -> Mann-Whitney U; heteroscedastic -> Welch t; "
-                                   "else Student t (secondary test reported for robustness)"}
+                           "rule": "non-normal -> Mann-Whitney U; heteroscedastic -> Welch t; else Student t"}
     else:
         if normal_ok and homog_ok:
             test = anova([groups[lb] for lb in labels])
             res["posthoc"] = tukey_hsd([groups[lb] for lb in labels], labels) or \
                 dunn_test([groups[lb] for lb in labels], labels)
-            alt = kruskal_wallis([groups[lb] for lb in labels])
         else:
             test = kruskal_wallis([groups[lb] for lb in labels])
             res["posthoc"] = dunn_test([groups[lb] for lb in labels], labels)
-            alt = anova([groups[lb] for lb in labels])
         res["test"] = test
         res["decision"] = {"normal_ok": bool(normal_ok), "homoscedastic_ok": bool(homog_ok),
-                           "rule": "normal+homoscedastic -> ANOVA(+Tukey); else Kruskal-Wallis(+Dunn/Bonferroni); "
-                                   "secondary test reported for robustness"}
-    if alt is not None:
-        res["sensitivity"] = {
-            "alternative_test": alt.get("test"), "statistic": alt.get("statistic"),
-            "p": alt.get("p"),
-            "note": "secondary test for robustness; the primary test follows the assumption gate"}
+                           "rule": "normal+homoscedastic -> ANOVA(+Tukey); else Kruskal-Wallis(+Dunn/Bonferroni)"}
     return res
 
 
@@ -1695,272 +1573,25 @@ def run_correlation(df, run):
     return {"kind": "correlation", "pairs": results}
 
 
-def fisher_exact_2x2(tbl):
-    """Two-sided Fisher exact p for a 2x2 table given as [[a,b],[c,d]]."""
-    a, b, c, d = int(tbl[0][0]), int(tbl[0][1]), int(tbl[1][0]), int(tbl[1][1])
-    r1, r2 = a + b, c + d
-    c1 = a + c
-    n = r1 + r2
-    if n == 0:
-        return 1.0
-
-    def p_of(x):
-        if x < 0 or x > r1 or c1 - x < 0 or c1 - x > r2:
-            return 0.0
-        return math.comb(r1, x) * math.comb(r2, c1 - x) / math.comb(n, c1)
-
-    p_obs = p_of(a)
-    lo = max(0, c1 - r2)
-    hi = min(r1, c1)
-    p = sum(p_of(x) for x in range(lo, hi + 1) if p_of(x) <= p_obs * (1 + 1e-9))
-    return float(min(1.0, p))
-
-
-def _cat_candidates(df):
-    out = []
-    for c in df.columns:
-        if str(c).startswith("_") or _is_id_col(df, c):
-            continue
-        nu = df[c].nunique(dropna=True)
-        if 2 <= nu <= 12:
-            out.append(c)
-    return out
-
-
-def pick_categorical_pair(df, task_text, rules):
-    spec = rules.get("categorical_pairs") or rules.get("categorical_test")
-    if isinstance(spec, dict):
-        return spec.get("col_a") or spec.get("a"), spec.get("col_b") or spec.get("b")
-    if isinstance(spec, list) and spec:
-        first = spec[0]
-        if isinstance(first, dict):
-            return first.get("col_a") or first.get("a"), first.get("col_b") or first.get("b")
-        if isinstance(first, (list, tuple)) and len(first) >= 2:
-            return first[0], first[1]
-    cands = _cat_candidates(df)
-    mentioned = extract_mentioned_columns(task_text or "", cands)
-    if len(mentioned) >= 2:
-        return mentioned[0], mentioned[1]
-    nonnum = [c for c in cands if not pd.api.types.is_numeric_dtype(df[c])]
-    pool = nonnum + [c for c in cands if c not in nonnum]
-    if len(pool) >= 2:
-        return pool[0], pool[1]
-    return None, None
-
-
-def pick_paired_pair(df, task_text, rules):
-    spec = rules.get("paired")
-    if isinstance(spec, dict):
-        return spec.get("col_a") or spec.get("a"), spec.get("col_b") or spec.get("b")
-    if isinstance(spec, (list, tuple)) and len(spec) == 2:
-        return spec[0], spec[1]
-    cands = measure_candidates(df)
-    mentioned = extract_mentioned_columns(task_text or "", cands)
-    if len(mentioned) >= 2:
-        return mentioned[0], mentioned[1]
-    if len(cands) >= 2:
-        return cands[0], cands[1]
-    return None, None
-
-
-def run_paired(df, a, b, run):
-    if a not in df.columns or b not in df.columns:
-        run.note_anomaly({"stage": "paired", "error": f"paired columns not found: {a}, {b}"})
-        return None
-    sub = df[[a, b]].apply(pd.to_numeric, errors="coerce").dropna()
-    n = len(sub)
-    if n < 4:
-        run.note_anomaly({"stage": "paired", "error": f"paired test needs >= 4 pairs, got {n}"})
-        return None
-    d = sub[a].values.astype(float) - sub[b].values.astype(float)
-    nd = normality_check(d)
-    md, sd = float(d.mean()), float(d.std(ddof=1))
-    out = {"kind": "paired", "col_a": a, "col_b": b, "n": int(n), "mean_diff": md,
-           "sd_diff": sd, "mean_a": float(sub[a].mean()), "mean_b": float(sub[b].mean()),
-           "normality_of_differences": nd}
-    try:
-        if nd.get("normal_ok", True):
-            se = sd / math.sqrt(n)
-            t = md / se if se > 0 else 0.0
-            p = float(2.0 * t_sf(abs(t), n - 1)) if se > 0 else 1.0
-            dz = md / sd if sd > 0 else 0.0
-            out["test"] = {"test": "paired_t", "statistic": float(t), "df": int(n - 1),
-                           "p": p, "effect_size": float(dz), "effect_metric": "cohen_dz"}
-            out["decision"] = "differences normal -> paired t-test"
-        else:
-            nz = d[d != 0]
-            m = len(nz)
-            if m == 0:
-                out["test"] = {"test": "wilcoxon_signed_rank", "statistic": 0.0, "p": 1.0,
-                               "effect_size": 0.0, "effect_metric": "rank_biserial"}
-            else:
-                ranks = rankdata(np.abs(nz))
-                w_pos = float(ranks[nz > 0].sum())
-                w_neg = float(ranks[nz < 0].sum())
-                mu = m * (m + 1) / 4.0
-                sigma = math.sqrt(m * (m + 1) * (2 * m + 1) / 24.0)
-                w_stat, pval = w_pos, None
-                if _sp is not None:
-                    try:
-                        w_stat, pval = _sp.wilcoxon(nz, zero_method="wilcox")
-                        w_stat, pval = float(w_stat), float(pval)
-                    except Exception:
-                        pval = None
-                if pval is None:
-                    z = (w_pos - mu) / sigma if sigma > 0 else 0.0
-                    w_stat, pval = w_pos, float(2.0 * norm_sf(abs(z)))
-                total = w_pos + w_neg
-                rb = (w_pos - w_neg) / total if total > 0 else 0.0
-                out["test"] = {"test": "wilcoxon_signed_rank", "statistic": float(w_stat),
-                               "p": float(pval), "effect_size": float(rb),
-                               "effect_metric": "rank_biserial"}
-            out["decision"] = "differences non-normal -> Wilcoxon signed-rank"
-    except Exception as e:
-        out["error"] = str(e)
-        run.note_anomaly({"stage": "paired", "error": str(e)})
-    return out
-
-
-def run_categorical(df, a, b, run):
-    if a not in df.columns or b not in df.columns:
-        run.note_anomaly({"stage": "categorical", "error": f"columns not found: {a}, {b}"})
-        return None
-    sub = df[[a, b]].dropna()
-    if sub.empty:
-        return None
-    ct = pd.crosstab(sub[a].astype(str), sub[b].astype(str))
-    if ct.shape[0] < 2 or ct.shape[1] < 2:
-        run.note_anomaly({"stage": "categorical",
-                          "error": f"categorical test needs at least 2x2 levels, got {ct.shape}"})
-        return None
-    obs = ct.values.astype(float)
-    n = float(obs.sum())
-    row = obs.sum(axis=1, keepdims=True)
-    col = obs.sum(axis=0, keepdims=True)
-    exp = row @ col / n
-    chi2 = float(((obs - exp) ** 2 / exp).sum())
-    dfree = int((obs.shape[0] - 1) * (obs.shape[1] - 1))
-    p = float(chi2_sf(chi2, dfree))
-    v = float(math.sqrt(chi2 / (n * min(obs.shape[0] - 1, obs.shape[1] - 1)))) if n > 0 else None
-    out = {"kind": "categorical", "col_a": a, "col_b": b, "n": int(n),
-           "table": {"index": [str(x) for x in ct.index],
-                     "columns": [str(x) for x in ct.columns],
-                     "counts": obs.astype(int).tolist()},
-           "expected_min": float(exp.min()), "chi2": chi2, "df": dfree, "p": p,
-           "cramers_v": v}
-    if obs.shape == (2, 2):
-        out["fisher_exact_p"] = fisher_exact_2x2(obs.astype(int).tolist())
-        if exp.min() < 5:
-            out["test"] = {"test": "fisher_exact", "statistic": None,
-                           "p": out["fisher_exact_p"], "effect_size": v,
-                           "effect_metric": "cramers_v"}
-            out["decision"] = "2x2 with expected count < 5 -> Fisher exact test (two-sided)"
-        else:
-            out["test"] = {"test": "chi_square", "statistic": chi2, "df": dfree, "p": p,
-                           "effect_size": v, "effect_metric": "cramers_v"}
-            out["decision"] = "2x2 with expected counts >= 5 -> Pearson chi-square"
-    else:
-        out["test"] = {"test": "chi_square", "statistic": chi2, "df": dfree, "p": p,
-                       "effect_size": v, "effect_metric": "cramers_v"}
-        out["decision"] = "Pearson chi-square (verify expected counts >= 5)"
-    return out
-
-
 def run_regression(df, run, target):
     if not target:
         return None
     if target not in df.columns:
         run.note_anomaly({"stage": "regression", "error": f"target column {target} not found"})
         return None
-    reg_cfg = run.rules.get("regression") or {}
     features = [c for c in measure_candidates(df)
                 if c != target and df[c].nunique(dropna=True) > 2]
-    # optional categorical predictors (one-hot encoded, first level dropped)
-    task_txt = getattr(run, "task_text", "") or ""
-    cat_cols = []
-    if reg_cfg.get("categorical_features"):
-        cat_cols = [c for c in reg_cfg["categorical_features"]
-                    if c in df.columns and c != target]
-    elif reg_cfg.get("encode_categorical") or re.search(
-            r"one[- ]?hot|dummy|encode categorical|分类变量|独热", task_txt, re.I):
-        for c in df.columns:
-            if str(c).startswith("_") or c == target or c in features or _is_id_col(df, c):
-                continue
-            nu = df[c].nunique(dropna=True)
-            if 2 <= nu <= 10 and (not pd.api.types.is_numeric_dtype(df[c]) or nu <= 4):
-                cat_cols.append(c)
-        cat_cols = cat_cols[:5]
-    if not features and not cat_cols:
-        run.note_anomaly({"stage": "regression", "error": "no numeric or categorical features for regression"})
+    if not features:
+        run.note_anomaly({"stage": "regression", "error": "no numeric features for regression"})
         return None
-    use_cols = features + cat_cols + [target]
-    sub = df[use_cols].dropna()
-    if len(sub) < 4:
-        run.note_anomaly({"stage": "regression", "error": "too few complete rows for regression"})
-        return None
+    sub = df[features + [target]].dropna()
     y = sub[target].values.astype(float)
-    feature_names = list(features)
-    parts = []
-    if features:
-        parts.append(sub[features].values.astype(float))
-    if cat_cols:
-        dummies = pd.get_dummies(sub[cat_cols].astype(str), drop_first=True, dtype=float)
-        feature_names += list(dummies.columns)
-        parts.append(dummies.values.astype(float))
-    X = np.column_stack(parts) if len(parts) > 1 else parts[0]
-    res = {"kind": "regression", "target": target, "features": feature_names,
-           "numeric_features": features, "categorical_features": cat_cols,
+    X = sub[features].values.astype(float)
+    res = {"kind": "regression", "target": target, "features": features,
            "n_used": int(len(y)), "n_raw": int(len(df))}
     fit = ols_fit(X, y)
-    fit["features"] = feature_names
+    fit["features"] = features
     res["fit"] = fit
-    if "error" not in fit:
-        yhat = fit["intercept"] + X @ np.array(fit["coefficients"])
-        resid = y - yhat
-        checks = {"residual_normality": normality_check(resid)}
-        try:
-            bp = ols_fit(X, resid ** 2)
-            lm = float(len(y) * (bp.get("r_squared") or 0.0))
-            bp_p = float(chi2_sf(lm, max(1, int(X.shape[1]))))
-            checks["breusch_pagan"] = {"lm": lm, "df": int(X.shape[1]), "p": bp_p,
-                                       "homoscedastic_ok": bool(bp_p >= 0.05)}
-        except Exception as e:
-            checks["breusch_pagan"] = {"error": str(e)}
-        vif = {}
-        pnum = int(X.shape[1])
-        if pnum > 1:
-            for j in range(pnum):
-                others = np.delete(X, j, axis=1)
-                try:
-                    rj = ols_fit(others, X[:, j])
-                    r2j = rj.get("r_squared")
-                    if r2j is None:
-                        vif[feature_names[j]] = None
-                    elif r2j >= 0.999:
-                        vif[feature_names[j]] = None  # infinite / perfectly collinear
-                    else:
-                        vif[feature_names[j]] = float(1.0 / (1.0 - float(r2j)))
-                except Exception:
-                    vif[feature_names[j]] = None
-        else:
-            vif[feature_names[0]] = 1.0
-        checks["vif"] = vif
-        finite_vifs = [v for v in vif.values() if v is not None and math.isfinite(v)]
-        checks["max_vif"] = float(max(finite_vifs)) if finite_vifs else 1.0
-        checks["multicollinearity_ok"] = bool(checks["max_vif"] < 10.0)
-        checks["residual_mean"] = float(resid.mean())
-        res["assumption_checks"] = checks
-        res["residual_summary"] = {"n": int(len(resid)), "sd": float(resid.std(ddof=1))}
-        try:
-            rpath = os.path.join(run.out_dir, "evidence", "regression_residuals.csv")
-            with open(rpath, "w", newline="", encoding="utf-8") as fh:
-                wres = csv.writer(fh)
-                wres.writerow(["fitted", "residual"])
-                for a, b in zip(yhat, resid):
-                    wres.writerow([float(a), float(b)])
-            res["residuals_file"] = "evidence/regression_residuals.csv"
-        except Exception:
-            pass
     if len(y) >= 80:
         rng = np.random.RandomState(run.seed)
         idx = rng.permutation(len(y))
@@ -1979,202 +1610,6 @@ def run_regression(df, run, target):
 
 
 # --------------------------------------------------------------------------
-# multi-table links, joins, sensitivity
-# --------------------------------------------------------------------------
-
-def _norm_key_name(name):
-    s = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
-    s = re.sub(r"_(id|key|code|no|num)$", "", s)
-    return s
-
-
-def detect_table_links(tables_rep):
-    """Find shared-key candidates across all cleaned tables (same or normalized
-    column name, overlapping value sets). Returns (frames, links)."""
-    frames = []
-    for rep in tables_rep:
-        cp = rep.get("cleaned_path")
-        if not cp or not os.path.exists(cp):
-            continue
-        try:
-            df = pd.read_csv(cp)
-        except Exception:
-            continue
-        frames.append({"table": os.path.basename(rep["meta"]["path"]), "path": cp, "df": df})
-    links = []
-    for i in range(len(frames)):
-        for j in range(i + 1, len(frames)):
-            A, B = frames[i], frames[j]
-            colsA = [c for c in A["df"].columns if not str(c).startswith("_")]
-            colsB = [c for c in B["df"].columns if not str(c).startswith("_")]
-            for ca in colsA:
-                for cb in colsB:
-                    if not (str(ca).lower() == str(cb).lower() or
-                            (_norm_key_name(ca) and _norm_key_name(ca) == _norm_key_name(cb))):
-                        continue
-                    va = A["df"][ca].dropna()
-                    vb = B["df"][cb].dropna()
-                    if va.empty or vb.empty:
-                        continue
-                    keyish = bool(re.search(r"(id|key|code|编号|序号)", str(ca) + " " + str(cb), re.I))
-                    if not keyish and (pd.api.types.is_float_dtype(va) or pd.api.types.is_float_dtype(vb)):
-                        continue
-                    sa = set(va.astype(str).str.strip())
-                    sb = set(vb.astype(str).str.strip())
-                    inter = len(sa & sb)
-                    if inter == 0:
-                        continue
-                    union = len(sa | sb)
-                    luniq = bool(A["df"][ca].is_unique)
-                    runiq = bool(B["df"][cb].is_unique)
-                    links.append({
-                        "left_table": A["table"], "left_col": ca,
-                        "right_table": B["table"], "right_col": cb,
-                        "overlap_ratio": round(inter / max(1, len(sa)), 4),
-                        "jaccard": round(inter / max(1, union), 4),
-                        "left_unique": luniq, "right_unique": runiq,
-                        "suggested_how": ("one_to_one" if luniq and runiq
-                                          else ("many_to_one" if runiq
-                                                else ("one_to_many" if luniq else "many_to_many"))),
-                        "n_left_keys": len(sa), "n_right_keys": len(sb), "n_matched": inter,
-                    })
-    links.sort(key=lambda x: (-x["overlap_ratio"], -x["jaccard"]))
-    return frames, links
-
-
-def apply_joins(frames, links, rules, mentions, primary_name, run):
-    """Execute explicit rules.joins or one conservative auto-join (task mentions
-    join/merge, overlap >= 0.6, right key unique). Returns (joins, joined_df, name)."""
-    specs = []
-    req = rules.get("joins")
-    if isinstance(req, dict):
-        req = [req]
-    if isinstance(req, list):
-        for s in req:
-            if isinstance(s, dict) and (s.get("left") or s.get("right")):
-                on = s.get("on") or s.get("left_on")
-                specs.append({"left": s.get("left"), "right": s.get("right"),
-                              "left_on": s.get("left_on") or on,
-                              "right_on": s.get("right_on") or on,
-                              "how": s.get("how", "left"), "explicit": True})
-    if not specs and mentions.get("join") and links and primary_name:
-        for l in links:
-            if primary_name not in (l["left_table"], l["right_table"]):
-                continue
-            if l["left_table"] == primary_name:
-                right_tbl, left_on, right_on, right_uniq = (
-                    l["right_table"], l["left_col"], l["right_col"], l["right_unique"])
-            else:
-                right_tbl, left_on, right_on, right_uniq = (
-                    l["left_table"], l["right_col"], l["left_col"], l["left_unique"])
-            if l["overlap_ratio"] >= 0.6 and right_uniq:
-                specs.append({"left": primary_name, "right": right_tbl,
-                              "left_on": left_on, "right_on": right_on,
-                              "how": "left", "explicit": False})
-                break
-    joins, joined_df, joined_name = [], None, None
-    for sp in specs:
-        left = next((f for f in frames if f["table"] == os.path.basename(str(sp.get("left") or ""))), None) \
-            or next((f for f in frames if str(sp.get("left") or "") in f["table"]), None)
-        right = next((f for f in frames if f["table"] == os.path.basename(str(sp.get("right") or ""))), None) \
-            or next((f for f in frames if str(sp.get("right") or "") in f["table"]), None)
-        if left is None or right is None or left["table"] == right["table"]:
-            run.note_anomaly({"stage": "join",
-                              "error": f"join tables not found: {sp.get('left')} + {sp.get('right')}"})
-            continue
-        lon, ron = sp.get("left_on"), sp.get("right_on")
-        if lon not in left["df"].columns or ron not in right["df"].columns:
-            run.note_anomaly({"stage": "join", "error": f"join keys not found: {lon}, {ron}"})
-            continue
-        L, R = left["df"].copy(), right["df"].copy()
-        use_l, use_r = lon, ron
-        try:
-            if L[lon].dtype != R[ron].dtype and not (
-                    pd.api.types.is_numeric_dtype(L[lon]) and pd.api.types.is_numeric_dtype(R[ron])):
-                L["__join_key__"] = L[lon].astype(str).str.strip()
-                R["__join_key__"] = R[ron].astype(str).str.strip()
-                use_l, use_r = "__join_key__", "__join_key__"
-        except Exception:
-            pass
-        stem = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(right["table"])[0])
-        try:
-            merged = L.merge(R, left_on=use_l, right_on=use_r, how=sp.get("how", "left"),
-                             suffixes=("", "_" + stem), indicator="__merge_ind__")
-        except Exception as e:
-            run.note_anomaly({"stage": "join", "error": f"merge failed: {e}"})
-            continue
-        matched = int((merged["__merge_ind__"] == "both").sum())
-        merged = merged.drop(columns=["__merge_ind__"])
-        if "__join_key__" in merged.columns:
-            merged = merged.drop(columns=["__join_key__"])
-        added = [c for c in merged.columns
-                 if c not in L.columns and not str(c).startswith("_flag_outlier_")]
-        joins.append({"left_table": left["table"], "right_table": right["table"],
-                      "left_on": lon, "right_on": ron, "how": sp.get("how", "left"),
-                      "explicit": bool(sp.get("explicit")), "rows_left": int(len(L)),
-                      "rows_result": int(len(merged)), "rows_matched": matched,
-                      "columns_added": added[:40]})
-        joined_df = merged
-        joined_name = f"{os.path.splitext(left['table'])[0]}_joined_{os.path.splitext(right['table'])[0]}"
-        run.record("join", f"joined {left['table']} + {right['table']} on {lon}={ron} "
-                           f"({sp.get('how', 'left')}); rows={len(merged)}, matched={matched}")
-    return joins, joined_df, joined_name
-
-
-def run_sensitivity(df, stats, run):
-    """Repeat the primary comparison and regression after removing rows flagged
-    as outliers (kept by default), so the reader can judge robustness."""
-    flag_cols = [c for c in df.columns if str(c).startswith("_flag_outlier_")]
-    if not flag_cols:
-        return None
-    flagged = np.zeros(len(df), dtype=bool)
-    for c in flag_cols:
-        try:
-            flagged |= df[c].fillna(0).astype(bool).values
-        except Exception:
-            pass
-    n_flag = int(flagged.sum())
-    if n_flag == 0 or n_flag >= len(df) - 4:
-        return None
-    clean = df[~flagged].reset_index(drop=True)
-    out = {"n_rows_total": int(len(df)), "n_flagged_rows": n_flag,
-           "n_rows_without_flagged": int(len(clean)),
-           "description": "same analyses repeated after removing rows flagged as outliers",
-           "analyses": []}
-    try:
-        c0 = (stats.get("comparisons") or [None])[0]
-        if c0 and "error" not in c0:
-            g, m = c0.get("group_col"), c0.get("measure_col")
-            if g in clean.columns and m in clean.columns and clean[g].nunique(dropna=True) >= 2:
-                r2 = run_compare(clean, g, m, run)
-                t1, t2 = c0.get("test") or {}, r2.get("test") or {}
-                out["analyses"].append({
-                    "analysis": f"compare {m} by {g}",
-                    "full": {"n": int(c0.get("group_summary", {}).get("n", 0)) or None,
-                             "test": t1.get("test"), "statistic": t1.get("statistic"),
-                             "p": t1.get("p"), "effect_size": t1.get("effect_size")},
-                    "without_flagged_outliers": {
-                        "test": t2.get("test"), "statistic": t2.get("statistic"),
-                        "p": t2.get("p"), "effect_size": t2.get("effect_size")}})
-        reg = stats.get("regression")
-        if reg and "error" not in (reg.get("fit") or {}):
-            tgt = reg.get("target")
-            if tgt in clean.columns:
-                r2 = run_regression(clean, run, tgt)
-                if r2 and "error" not in (r2.get("fit") or {}):
-                    f1, f2 = reg.get("fit", {}), r2.get("fit", {})
-                    out["analyses"].append({
-                        "analysis": f"regression on {tgt}",
-                        "full": {"r_squared": f1.get("r_squared"), "rmse": f1.get("rmse"),
-                                 "n": reg.get("n_used")},
-                        "without_flagged_outliers": {"r_squared": f2.get("r_squared"),
-                                                     "rmse": f2.get("rmse"), "n": r2.get("n_used")}})
-    except Exception as e:
-        run.note_anomaly({"stage": "sensitivity", "error": str(e)})
-    return out if out["analyses"] else None
-
-
-# --------------------------------------------------------------------------
 # figures
 # --------------------------------------------------------------------------
 
@@ -2185,33 +1620,20 @@ def make_figures(df, stats, run, mentions, group_col, measure_col):
     figdir = os.path.join(run.out_dir, "figures")
     spec = run.rules.get("figures") or []
     if not spec:
-        cmps = stats.get("comparisons") or ([stats["compare"]] if stats.get("compare") else [])
-        cmp_measures = []
-        for c in cmps:
-            if "error" not in c and c.get("measure_col") and c["measure_col"] not in cmp_measures:
-                cmp_measures.append(c["measure_col"])
-        if mentions.get("compare") and group_col and cmp_measures:
-            try:
-                max_cmp_figs = int(run.rules.get("max_compare", 4) or 4)
-            except (TypeError, ValueError):
-                max_cmp_figs = 4
-            spec = [{"type": "compare_groups", "x": group_col, "y": m}
-                    for m in cmp_measures[:max(1, max_cmp_figs)]]
-        elif mentions.get("compare") and group_col and measure_col:
+        if mentions.get("compare") and group_col and measure_col:
             spec = [{"type": "compare_groups", "x": group_col, "y": measure_col}]
-        if (stats.get("regression") or {}).get("fit") and stats["regression"].get("features"):
+        elif (stats.get("regression") or {}).get("fit") and stats["regression"].get("features"):
             tgt = stats["regression"]["target"]
             feat = stats["regression"]["features"][0]
-            spec = spec + [{"type": "scatter", "x": feat, "y": tgt, "fit": True},
-                           {"type": "residual"}]
-        elif mentions.get("correlation") and not spec:
+            spec = [{"type": "scatter", "x": feat, "y": tgt, "fit": True}]
+        elif mentions.get("correlation"):
             numeric_cols = [c for c in df.columns
                             if not str(c).startswith("_") and pd.api.types.is_numeric_dtype(df[c])
                             and df[c].nunique(dropna=True) > 2]
             if len(numeric_cols) >= 3:
-                spec = spec + [{"type": "heatmap", "columns": numeric_cols[:6]}]
+                spec = [{"type": "heatmap", "columns": numeric_cols[:6]}]
             elif len(numeric_cols) == 2:
-                spec = spec + [{"type": "scatter", "x": numeric_cols[0], "y": numeric_cols[1]}]
+                spec = [{"type": "scatter", "x": numeric_cols[0], "y": numeric_cols[1]}]
         if mentions.get("distribution"):
             numeric_cols = [c for c in df.columns
                             if not str(c).startswith("_") and pd.api.types.is_numeric_dtype(df[c])][:4]
@@ -2247,17 +1669,11 @@ def make_figures(df, stats, run, mentions, group_col, measure_col):
                     plt.scatter(np.full(len(arr), order.index(g) + 1) + jitter, arr,
                                 s=18, alpha=0.7, color="#1f4e79", edgecolors="none", zorder=3)
                 plt.xlabel(x); plt.ylabel(y)
-                test = {}
-                for c in (stats.get("comparisons") or []):
-                    if c.get("measure_col") == y:
-                        test = c.get("test", {}) or {}
-                        break
-                if not test:
-                    test = (stats.get("compare") or {}).get("test", {}) or {}
+                test = stats.get("compare", {}).get("test", {})
                 cap = (f"Comparison of {y} across {x}. n={int(sub[y].notna().sum())}. "
                        f"{test.get('test', '')} p={fmt_p(test.get('p'))}")
                 plt.title(cap, fontsize=9)
-                cap_txt = cap + (f", effect {test.get('effect_metric','')}={fmt_num(test.get('effect_size'))}" if test.get("effect_size") is not None else "")
+                cap_txt = cap + (f", effect {test.get('effect_metric','')}={test.get('effect_size')}" if test.get("effect_size") is not None else "")
             elif ftype == "scatter":
                 x, y = s.get("x"), s.get("y")
                 if x not in df.columns or y not in df.columns:
@@ -2302,48 +1718,6 @@ def make_figures(df, stats, run, mentions, group_col, measure_col):
                 cap = f"Line plot of {y} over {x}. n={len(sub)}"
                 cap_txt = cap
                 plt.title(cap, fontsize=9)
-            elif ftype == "residual":
-                reg = stats.get("regression") or {}
-                fit = reg.get("fit") or {}
-                if "error" in fit or not reg.get("target"):
-                    continue
-                tgt = reg.get("target")
-                fitted = resid = None
-                rp = reg.get("residuals_file")
-                if rp and os.path.exists(os.path.join(run.out_dir, rp)):
-                    try:
-                        rdf = pd.read_csv(os.path.join(run.out_dir, rp))
-                        if len(rdf) > 0:
-                            fitted = rdf["fitted"].values.astype(float)
-                            resid = rdf["residual"].values.astype(float)
-                    except Exception:
-                        fitted = resid = None
-                if fitted is None:
-                    feats = [c for c in (reg.get("features") or []) if c in df.columns]
-                    if tgt not in df.columns:
-                        continue
-                    sub = df[[c for c in ([tgt] + feats)]].apply(
-                        pd.to_numeric, errors="coerce").dropna()
-                    if sub.empty:
-                        continue
-                    Xr = sub[feats].values.astype(float) if feats else np.zeros((len(sub), 0))
-                    yv = sub[tgt].values.astype(float)
-                    coefs = fit.get("coefficients") or []
-                    if len(coefs) != Xr.shape[1]:
-                        continue
-                    fitted = float(fit.get("intercept", 0.0)) + Xr @ np.array(coefs, dtype=float)
-                    resid = yv - fitted
-                plt.figure(figsize=(6.4, 4.4))
-                plt.scatter(fitted, resid, s=20, alpha=0.75, color="#1f4e79")
-                plt.axhline(0, color="#c00000", lw=1.2)
-                plt.xlabel(f"fitted {tgt}")
-                plt.ylabel("residual")
-                chk = reg.get("assumption_checks") or {}
-                bp = chk.get("breusch_pagan") or {}
-                cap = (f"Residuals of OLS on {tgt}: n={len(resid)}. "
-                       f"Breusch-Pagan p={fmt_p(bp.get('p'))}")
-                cap_txt = cap
-                plt.title(cap, fontsize=9)
             elif ftype == "heatmap":
                 cols = [c for c in s.get("columns", []) if c in df.columns]
                 if len(cols) < 2:
@@ -2381,125 +1755,6 @@ def make_figures(df, stats, run, mentions, group_col, measure_col):
 # sqlite
 # --------------------------------------------------------------------------
 
-def _sql_ident(name):
-    s = str(name)
-    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", s):
-        return s
-    return '"' + s.replace('"', '""') + '"'
-
-
-def suggest_sql_queries(task_text, tables, mentions, existing=None):
-    """Generate a few read-only SELECT statements from prose intents
-    (average/mean, count, max/min/top, distinct, sum) over the inspected schema.
-    Uses only identifiers that exist in the schema and caps output columns."""
-    text = (task_text or "")
-    # ignore fenced code blocks (explicit SQL already runs separately)
-    text = re.sub(r"```.*?```", " ", text, flags=re.S)
-    low = text.lower()
-    existing = existing or []
-    existing_blob = " ".join(existing).lower()
-    intent = bool(mentions.get("database")) or bool(re.search(
-        r"\b(avg|average|mean|count|rows?|total|sum|max|min|maximum|minimum|top|distinct|unique|"
-        r"group by|order by|rank)\b", low)) or bool(re.search(
-        r"平均|均值|计数|多少行|条数|总数|求和|最大|最小|排序|前\s*\d+", text))
-    if not intent:
-        return []
-    out = []
-    tnames = list((tables or {}).keys())
-    if not tnames:
-        return []
-
-    def nrows(t):
-        v = (tables[t] or {}).get("row_count")
-        return v if isinstance(v, int) else 0
-
-    t_mentioned = [t for t in tnames
-                   if re.search(r"(?<![A-Za-z0-9_])" + re.escape(t) + r"(?![A-Za-z0-9_])", text, re.I)]
-    t = t_mentioned[0] if t_mentioned else max(tnames, key=nrows)
-    info = tables.get(t) or {}
-    cols = info.get("columns") or []
-    col_names = [c.get("name") for c in cols if c.get("name")]
-    types = {c.get("name"): str(c.get("type") or "").upper() for c in cols}
-    ndist = {c.get("name"): c.get("n_distinct") for c in cols}
-
-    def is_num(c):
-        ty = types.get(c, "")
-        return any(k in ty for k in ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC"))
-
-    def mentioned(c):
-        return bool(re.search(r"(?<![A-Za-z0-9_])" + re.escape(str(c)) + r"(?![A-Za-z0-9_])",
-                              text, re.I))
-
-    num_cols = [c for c in col_names
-                if is_num(c) and not re.search(r"(^|_)(id|idx|key)$", str(c), re.I)]
-    cat_cols = [c for c in col_names
-                if not re.search(r"(^|_)(id|idx|key)$", str(c), re.I)
-                and ((ndist.get(c) is not None and 2 <= ndist.get(c) <= 20)
-                     or (not is_num(c) and (ndist.get(c) or 0) >= 2))]
-    g_mentioned = [c for c in cat_cols if mentioned(c)]
-    n_mentioned = [c for c in num_cols if mentioned(c)]
-    g = g_mentioned[0] if g_mentioned else None
-    ncol = None
-    for c in (n_mentioned + num_cols):
-        if c != g:
-            ncol = c
-            break
-
-    def add(q):
-        qn = re.sub(r"\s+", " ", q).strip()
-        if qn.lower() not in existing_blob and qn not in out:
-            out.append(qn)
-
-    avg_intent = bool(re.search(r"\b(avg|average|mean)\b|平均|均值", low))
-    if avg_intent:
-        agg_cols = [c for c in n_mentioned if c != g][:4]
-        if not agg_cols:
-            agg_cols = [ncol] if ncol else ([num_cols[0]] if num_cols else [])
-        if agg_cols:
-            if g:
-                agg_sql = ", ".join(
-                    f'ROUND(AVG({_sql_ident(c)}), 4) AS mean_{c}, '
-                    f'MIN({_sql_ident(c)}) AS min_{c}, MAX({_sql_ident(c)}) AS max_{c}'
-                    for c in agg_cols)
-                add(f'SELECT {_sql_ident(g)}, COUNT(*) AS n, {agg_sql} '
-                    f'FROM {_sql_ident(t)} GROUP BY {_sql_ident(g)} ORDER BY {_sql_ident(g)}')
-                if re.search(r"\b(highest|largest|greatest|max(imum)?|top)\b|最高|最大", low):
-                    c0 = agg_cols[0]
-                    add(f'SELECT {_sql_ident(g)}, ROUND(AVG({_sql_ident(c0)}), 4) AS mean_{c0} '
-                        f'FROM {_sql_ident(t)} GROUP BY {_sql_ident(g)} '
-                        f'ORDER BY mean_{c0} DESC LIMIT 1')
-            else:
-                agg_sql = ", ".join(f'ROUND(AVG({_sql_ident(c)}), 4) AS mean_{c}'
-                                    for c in agg_cols)
-                add(f'SELECT COUNT(*) AS n, {agg_sql} FROM {_sql_ident(t)}')
-    if re.search(r"\b(count|counts|rows?|number of rows|records?)\b|多少行|条数|计数|数量|频数", low):
-        if g:
-            add(f'SELECT {_sql_ident(g)}, COUNT(*) AS n FROM {_sql_ident(t)} '
-                f'GROUP BY {_sql_ident(g)} ORDER BY {_sql_ident(g)}')
-        else:
-            add(f'SELECT COUNT(*) AS n FROM {_sql_ident(t)}')
-    mtop = re.search(r"\btop\s*(\d+)\b|前\s*(\d+)", low)
-    wants_extreme = bool(re.search(
-        r"\b(max|maximum|largest|highest|min|minimum|smallest|lowest)\b|最大|最小|最高|最低", low))
-    if (mtop or wants_extreme) and not (avg_intent and wants_extreme):
-        col = ncol or (num_cols[0] if num_cols else None)
-        if col:
-            k = int(mtop.group(1) or mtop.group(2)) if mtop else 5
-            desc = not bool(re.search(r"\b(min|minimum|smallest|lowest)\b|最小|最低", low))
-            add(f'SELECT * FROM {_sql_ident(t)} ORDER BY {_sql_ident(col)} '
-                f'{"DESC" if desc else "ASC"} LIMIT {max(1, min(k, 100))}')
-    if re.search(r"\b(distinct|unique)\b|不同|去重|唯一", low):
-        col = ncol or (g_mentioned[0] if g_mentioned else (cat_cols[0] if cat_cols else None))
-        if col:
-            add(f'SELECT DISTINCT {_sql_ident(col)} FROM {_sql_ident(t)} '
-                f'ORDER BY {_sql_ident(col)} LIMIT 100')
-    if re.search(r"\b(sum|total)\b|求和|总和|总计", low):
-        col = ncol or (num_cols[0] if num_cols else None)
-        if col:
-            add(f'SELECT SUM({_sql_ident(col)}) AS total_{col} FROM {_sql_ident(t)}')
-    return out[:3]
-
-
 def query_sqlite(db_path, run, mentions, task_text):
     """Inspect a SQLite database and run requested queries."""
     out = {"file": db_path, "sha256": sha256_file(db_path)}
@@ -2515,16 +1770,7 @@ def query_sqlite(db_path, run, mentions, task_text):
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         out["tables"] = {}
         for t in tables:
-            cols = []
-            col_rows = cur.execute(f"PRAGMA table_info({t})").fetchall()
-            for r in col_rows:
-                cname = r[1]
-                try:
-                    nd = cur.execute(
-                        f'SELECT COUNT(DISTINCT "{cname}") FROM "{t}"').fetchone()[0]
-                except Exception:
-                    nd = None
-                cols.append({"name": cname, "type": r[2], "n_distinct": nd})
+            cols = [{"name": r[1], "type": r[2]} for r in cur.execute(f"PRAGMA table_info({t})")]
             n = cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
             try:
                 sample = [list(r) for r in cur.execute(f"SELECT * FROM {t} LIMIT 5")]
@@ -2535,11 +1781,9 @@ def query_sqlite(db_path, run, mentions, task_text):
         for m in re.finditer(r"```(?:sql|sqlite)\s*\n(.*?)```", task_text or "",
                              re.IGNORECASE | re.DOTALL):
             queries.append(m.group(1).strip())
-        auto_queries = suggest_sql_queries(task_text, out["tables"], mentions, existing=queries)
-        records = [(q, False) for q in queries] + [(q, True) for q in auto_queries]
         out["query_results"] = []
         qdir = os.path.join(run.out_dir, "database")
-        for qi, (q, is_auto) in enumerate(records):
+        for qi, q in enumerate(queries):
             try:
                 cur.execute(q)
                 rows = cur.fetchall()
@@ -2551,11 +1795,9 @@ def query_sqlite(db_path, run, mentions, task_text):
                         w.writerow(names)
                     w.writerows(rows)
                 out["query_results"].append({"query": q, "rows": len(rows),
-                                             "columns": names, "auto_generated": bool(is_auto),
-                                             "file": os.path.join("database", fname)})
+                                             "columns": names, "file": os.path.join("database", fname)})
             except Exception as e:
-                out["query_results"].append({"query": q, "auto_generated": bool(is_auto),
-                                             "error": str(e)})
+                out["query_results"].append({"query": q, "error": str(e)})
                 run.note_anomaly({"stage": "sqlite", "file": db_path, "error": f"query failed: {e}"})
         con.close()
         return out
@@ -2577,7 +1819,7 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
     lines.append("# " + t("Analysis report", "分析报告"))
     lines.append("")
     lines.append(f"- case_id: `{case.get('case_id', 'UNKNOWN')}`")
-    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v3', '流水线 v3')}, seed {run.seed})")
+    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.1', '流水线 v2.1')}, seed {run.seed})")
     lines.append("")
     lines.append("## 1. " + t("Objective", "研究目标"))
     obj = case.get("title") or case.get("task") or (task_text.strip().splitlines()[0] if task_text else "")
@@ -2592,23 +1834,6 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
     for d in db_results:
         lines.append(f"- SQLite `{d.get('file')}`: {t('tables', '数据表')} "
                      f"{list((d.get('tables') or {}).keys())}")
-    links = stats.get("table_links") or []
-    joins = stats.get("data_joins") or []
-    if links or joins:
-        lines.append(f"- {t('cross-table key candidates', '跨表键候选')}: "
-                     f"{len(links) if links else t('none', '无')}")
-        for l in links[:6]:
-            lines.append(f"  - `{l['left_table']}.{l['left_col']}` <-> "
-                         f"`{l['right_table']}.{l['right_col']}`: "
-                         f"overlap={fmt_num(l.get('overlap_ratio'))}, {l.get('suggested_how')}")
-        if joins:
-            lines.append(f"- {t('executed joins', '已执行关联')}: {len(joins)}")
-            for j in joins:
-                lines.append(f"  - `{j['left_table']}` + `{j['right_table']}` on "
-                             f"`{j['left_on']}`=`{j['right_on']}` ({j['how']}, "
-                             f"{'explicit' if j.get('explicit') else 'auto'}): "
-                             f"{j['rows_result']} {t('rows', '行')}, matched {j['rows_matched']}, "
-                             f"added cols {j['columns_added'][:8]}")
     lines.append("")
     lines.append("## 3. " + t("Cleaning summary", "清洗摘要"))
     for rep in tables_rep:
@@ -2668,16 +1893,9 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
         c0 = cmps[0]
         if "error" not in c0:
             if c0.get("decision"):
-                lines.append(f"- {t('test choice rule', '检验选择规则')}: {c0['decision']['rule']}")
-            for c in cmps:
-                if "error" in c:
-                    continue
-                dec = c.get("decision") or {}
-                if dec:
-                    lines.append(f"- {t('assumption gate', '前提校验门控')} {c.get('measure_col')}: "
-                                 f"normal_ok={dec.get('normal_ok')}, "
-                                 f"homoscedastic_ok={dec.get('homoscedastic_ok')} -> "
-                                 f"{(c.get('test') or {}).get('test')}")
+                lines.append(f"- {t('test choice rule', '检验选择规则')}: {c0['decision']['rule']} "
+                             f"(normal_ok={c0['decision'].get('normal_ok')}, "
+                             f"homoscedastic_ok={c0['decision'].get('homoscedastic_ok')})")
             if stats.get("multiplicity"):
                 lines.append(f"- {t('multiplicity correction', '多重比较校正')}: "
                              f"{stats['multiplicity'].get('method')} (m={stats['multiplicity'].get('m')})")
@@ -2689,66 +1907,12 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
                                      + (f", Bonferroni p={fmt_p(pr.get('p_bonferroni'))}"
                                         if pr.get('p_bonferroni') is not None else ""))
             if c0.get("assumptions"):
-                for lb, sh in (c0["assumptions"].get("normality") or {}).items():
-                    if not sh:
-                        continue
-                    if sh.get("method") == "shapiro":
-                        lines.append(f"- Shapiro-Wilk {lb}: W={fmt_num(sh.get('w'))}, "
-                                     f"p={fmt_p(sh.get('p'))}")
-                    else:
-                        lines.append(f"- {t('normality', '正态性判定')} {lb}: {sh.get('method')}, "
-                                     f"skew={fmt_num(sh.get('skew'))}, "
-                                     f"excess_kurtosis={fmt_num(sh.get('excess_kurtosis'))}, "
-                                     f"normal_ok={sh.get('normal_ok')}")
+                for lb, sh in (c0["assumptions"].get("shapiro") or {}).items():
+                    if sh:
+                        lines.append(f"- Shapiro-Wilk {lb}: W={fmt_num(sh.get('w'))}, p={fmt_p(sh.get('p'))}")
                 lev = c0["assumptions"].get("levene")
                 if lev:
-                    lines.append(f"- Levene: statistic={fmt_num(lev.get('statistic'))}, "
-                                 f"p={fmt_p(lev.get('p'))}")
-            for c in cmps:
-                sv = c.get("sensitivity")
-                if sv:
-                    lines.append(f"- {t('robustness (secondary test)', '稳健性对照（次要检验）')} "
-                                 f"{c.get('measure_col')}: {sv.get('alternative_test')} "
-                                 f"statistic={fmt_num(sv.get('statistic'))}, p={fmt_p(sv.get('p'))}")
-    if stats.get("paired"):
-        pp = stats["paired"]
-        tt = pp.get("test") or {}
-        lines.append("### " + t("Paired comparison", "配对检验"))
-        lines.append("")
-        lines.append(f"- {pp.get('col_a')} vs {pp.get('col_b')}: n={pp.get('n')}, "
-                     f"mean difference={fmt_num(pp.get('mean_diff'))}, "
-                     f"sd of differences={fmt_num(pp.get('sd_diff'))}")
-        if tt:
-            eff = tt.get("effect_size")
-            eff_s = f"{fmt_num(eff)} ({tt.get('effect_metric')})" if eff is not None else "NA"
-            lines.append(f"- {tt.get('test')}: statistic={fmt_num(tt.get('statistic'))}, "
-                         f"p={fmt_p(tt.get('p'))}, effect={eff_s}")
-        if pp.get("decision"):
-            lines.append(f"- {t('test choice', '检验选择')}: {pp['decision']}")
-        lines.append("")
-    if stats.get("categorical"):
-        ct = stats["categorical"]
-        tt = ct.get("test") or {}
-        lines.append("### " + t("Categorical association", "分类变量关联"))
-        lines.append("")
-        lines.append(f"- {ct.get('col_a')} x {ct.get('col_b')}: n={ct.get('n')}, "
-                     f"chi2={fmt_num(ct.get('chi2'))}, df={ct.get('df')}, "
-                     f"p={fmt_p(ct.get('p'))}, Cramer's V={fmt_num(ct.get('cramers_v'))}")
-        if tt:
-            lines.append(f"- {tt.get('test')}: p={fmt_p(tt.get('p'))}"
-                         + (f", Fisher exact p={fmt_p(ct.get('fisher_exact_p'))}"
-                            if ct.get('fisher_exact_p') is not None else ""))
-        if ct.get("decision"):
-            lines.append(f"- {t('test choice', '检验选择')}: {ct['decision']}")
-        tbl = ct.get("table") or {}
-        if tbl.get("index"):
-            hdr = [""] + [str(c) for c in tbl.get("columns", [])]
-            lines.append("")
-            lines.append("| " + " | ".join(hdr) + " |")
-            lines.append("|" + "|".join(["---"] * len(hdr)) + "|")
-            for lb, rowv in zip(tbl.get("index", []), tbl.get("counts", [])):
-                lines.append("| " + " | ".join([str(lb)] + [str(x) for x in rowv]) + " |")
-        lines.append("")
+                    lines.append(f"- Levene: statistic={fmt_num(lev.get('statistic'))}, p={fmt_p(lev.get('p'))}")
     if stats.get("correlation"):
         lines.append("### " + t("Correlation", "相关性"))
         lines.append("")
@@ -2772,65 +1936,19 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
             lines.append(f"- R2={fmt_num(f.get('r_squared'))}, RMSE={fmt_num(f.get('rmse'))}, "
                          f"MAE={fmt_num(f.get('mae'))}")
             lines.append("")
-            lines.append("| feature | coefficient | std error | 95% CI | p |")
-            lines.append("|-|-|-|-|-|")
-            ci_lo = f.get("ci95_low") or []
-            ci_hi = f.get("ci95_high") or []
+            lines.append("| feature | coefficient | std error | p |")
+            lines.append("|-|-|-|-|")
             for i, name in enumerate(r.get("features", [])):
                 coef = (f.get("coefficients") or [None])[i] if i < len(f.get("coefficients") or []) else None
                 se = (f.get("std_errors") or [None])[i] if i < len(f.get("std_errors") or []) else None
                 pv = (f.get("p_values") or [None])[i] if i < len(f.get("p_values") or []) else None
-                lo = ci_lo[i] if i < len(ci_lo) else None
-                hi = ci_hi[i] if i < len(ci_hi) else None
-                lines.append(f"| {name} | {fmt_num(coef)} | {fmt_num(se)} | "
-                             f"[{fmt_num(lo)}, {fmt_num(hi)}] | {fmt_p(pv)} |")
-            ici = f.get("intercept_ci95") or [None, None]
-            lines.append(f"| (intercept) | {fmt_num(f.get('intercept'))} | | "
-                         f"[{fmt_num(ici[0])}, {fmt_num(ici[1])}] | |")
+                lines.append(f"| {name} | {fmt_num(coef)} | {fmt_num(se)} | {fmt_p(pv)} |")
+            lines.append(f"| (intercept) | {fmt_num(f.get('intercept'))} | | |")
         if r.get("holdout"):
             h = r["holdout"]
             lines.append("")
             lines.append(f"- 70/30 holdout (n_test={h['n_test']}): R2={fmt_num(h.get('r_squared'))}, "
                          f"RMSE={fmt_num(h.get('rmse'))}, MAE={fmt_num(h.get('mae'))}")
-        chk = r.get("assumption_checks") or {}
-        if chk:
-            lines.append("")
-            rn = chk.get("residual_normality") or {}
-            if rn:
-                if rn.get("method") == "shapiro":
-                    lines.append(f"- {t('residual normality (Shapiro-Wilk)', '残差正态性 (Shapiro-Wilk)')}: "
-                                 f"W={fmt_num(rn.get('w'))}, p={fmt_p(rn.get('p'))}, ok={rn.get('normal_ok')}")
-                else:
-                    lines.append(f"- {t('residual normality', '残差正态性')}: {rn.get('method')}, "
-                                 f"skew={fmt_num(rn.get('skew'))}, "
-                                 f"excess_kurtosis={fmt_num(rn.get('excess_kurtosis'))}, "
-                                 f"ok={rn.get('normal_ok')}")
-            bp = chk.get("breusch_pagan") or {}
-            if bp and "error" not in bp:
-                lines.append(f"- Breusch-Pagan: LM={fmt_num(bp.get('lm'))}, df={bp.get('df')}, "
-                             f"p={fmt_p(bp.get('p'))}, homoscedastic_ok={bp.get('homoscedastic_ok')}")
-            if chk.get("vif"):
-                vv = ", ".join(f"{k}={fmt_num(v)}" for k, v in list(chk["vif"].items())[:8])
-                lines.append(f"- VIF: {vv}; max_vif={fmt_num(chk.get('max_vif'))}, "
-                             f"multicollinearity_ok={chk.get('multicollinearity_ok')}")
-    if stats.get("sensitivity"):
-        sn = stats["sensitivity"]
-        lines.append("### " + t("Sensitivity to flagged outliers", "异常值敏感性分析"))
-        lines.append("")
-        lines.append(f"- {t('rows flagged as outliers', '被标记异常值的行数')}: "
-                     f"{sn.get('n_flagged_rows')} / {sn.get('n_rows_total')}; "
-                     f"{t('analyses repeated without flagged rows', '剔除被标记行后重算')}: "
-                     f"n={sn.get('n_rows_without_flagged')}")
-        lines.append("")
-        lines.append("| analysis | full: p / R2 | without flagged outliers: p / R2 |")
-        lines.append("|-|-|-|")
-        for an in sn.get("analyses", []):
-            fv = an.get("full") or {}
-            wv = an.get("without_flagged_outliers") or {}
-            fv_s = fmt_p(fv.get("p")) if fv.get("p") is not None else fmt_num(fv.get("r_squared"))
-            wv_s = fmt_p(wv.get("p")) if wv.get("p") is not None else fmt_num(wv.get("r_squared"))
-            lines.append(f"| {an.get('analysis')} | {fv_s} | {wv_s} |")
-        lines.append("")
     lines.append("")
     lines.append("## 5. " + t("Figures", "图表"))
     if not figs:
@@ -2873,65 +1991,11 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
         lines.append(f"- input `{m.get('path')}` sha256: {m.get('sha256')}")
     lines.append("- change log: evidence/change_log.jsonl; cell changes: evidence/cleaning_changes.csv; "
                  "rules: evidence/cleaning_rules.json; QC: evidence/qc_report.json")
-    lines.append("")
-    lines.append("## 10. " + t("Number provenance (report number -> result.json path)",
-                                "数字溯源（报告数字 -> result.json 路径）"))
-    lines.append("")
-    lines.append("| number | value | source path |")
-    lines.append("|-|-|-|")
-    for i, c in enumerate(cmps):
-        if "error" in c:
-            continue
-        tt = c.get("test", {}) or {}
-        base = (f"results.statistics.comparisons[{i}]" if stats.get("comparisons")
-                else "results.statistics.compare")
-        lines.append(f"| {c.get('measure_col')} {tt.get('test')} p | {fmt_p(tt.get('p'))} | "
-                     f"{base}.test.p |")
-        if c.get("p_bh") is not None:
-            lines.append(f"| {c.get('measure_col')} p (BH) | {fmt_p(c.get('p_bh'))} | {base}.p_bh |")
-        if tt.get("effect_size") is not None:
-            lines.append(f"| {c.get('measure_col')} effect size | {fmt_num(tt.get('effect_size'))} | "
-                         f"{base}.test.effect_size |")
-    if stats.get("regression"):
-        f = stats["regression"].get("fit", {})
-        path = "results.statistics.regression.fit"
-        if f.get("r_squared") is not None:
-            lines.append(f"| regression R2 | {fmt_num(f.get('r_squared'))} | {path}.r_squared |")
-            lines.append(f"| regression RMSE | {fmt_num(f.get('rmse'))} | {path}.rmse |")
-            lines.append(f"| regression MAE | {fmt_num(f.get('mae'))} | {path}.mae |")
-    if stats.get("paired") and (stats["paired"].get("test") or {}).get("p") is not None:
-        tt = stats["paired"]["test"]
-        lines.append(f"| paired {stats['paired'].get('col_a')} vs {stats['paired'].get('col_b')} p | "
-                     f"{fmt_p(tt.get('p'))} | results.statistics.paired.test.p |")
-    if stats.get("categorical") and (stats["categorical"].get("test") or {}).get("p") is not None:
-        tt = stats["categorical"]["test"]
-        lines.append(f"| association {stats['categorical'].get('col_a')} x "
-                     f"{stats['categorical'].get('col_b')} p | {fmt_p(tt.get('p'))} | "
-                     f"results.statistics.categorical.test.p |")
-    if stats.get("sensitivity"):
-        for k, an in enumerate(stats["sensitivity"].get("analyses") or []):
-            wv = an.get("without_flagged_outliers") or {}
-            if wv.get("p") is not None:
-                lines.append(f"| sensitivity {an.get('analysis')} p | {fmt_p(wv.get('p'))} | "
-                             f"results.statistics.sensitivity.analyses[{k}]"
-                             f".without_flagged_outliers.p |")
-            elif wv.get("r_squared") is not None:
-                lines.append(f"| sensitivity {an.get('analysis')} R2 | "
-                             f"{fmt_num(wv.get('r_squared'))} | "
-                             f"results.statistics.sensitivity.analyses[{k}]"
-                             f".without_flagged_outliers.r_squared |")
-    for dbi, d in enumerate(db_results):
-        for qi, qr in enumerate(d.get("query_results") or []):
-            if "error" not in qr:
-                lines.append(f"| SQL q{qi+1} rows | {qr.get('rows')} | "
-                             f"results.database[{dbi}].query_results[{qi}].rows |")
-    lines.append("")
     return "\n".join(lines) + "\n"
 
 
 CONTRACT_KEYS = ("output_contract", "contract", "result_fields", "required_fields",
-                 "output_fields", "expected_output", "expected_outputs",
-                 "deliverables", "output_contract_fields")
+                 "output_fields", "expected_output")
 
 
 def collect_contract_fields(case):
@@ -2953,38 +2017,6 @@ def collect_contract_fields(case):
                     name = str(item.get("name") or item.get("field"))
                     fields.setdefault(name, str(item.get("description") or item.get("type") or ""))
     return fields
-
-
-def _contract_fuzzy_match(k, artifacts):
-    """Root/substring alias matching for contract field names not in the exact
-    alias table (e.g. cleaned_dataset_path, sql_query_results, key_figures)."""
-    kl = str(k).lower()
-    patterns = [
-        (r"clean(ed)?.*(data|csv|table|file|dataset|path)|^clean(ed)?(data|table|csv|file|dataset)$",
-         ["cleaned_data_files", "cleaned_data"]),
-        (r"^(tables?|data|datasets?)$", ["cleaned_data_files", "cleaned_data"]),
-        (r"fig|plot|chart", ["figures"]),
-        (r"stat", ["statistics"]),
-        (r"report", ["report"]),
-        (r"database|sql|quer", ["database"]),
-        (r"clean(ing)?_?change|cell_?change", ["cleaning_changes"]),
-        (r"change_?log|^log$", ["change_log"]),
-        (r"field_?map", ["field_mapping"]),
-        (r"table_?link", ["table_links"]),
-        (r"join", ["data_joins"]),
-        (r"^qc$|quality", ["qc"]),
-        (r"code|script|pipeline", ["code"]),
-        (r"env|version", ["environment"]),
-        (r"input|inventory|snapshot", ["inputs"]),
-        (r"anomal|issue|warning", ["anomalies"]),
-        (r"uncertain|caveat", ["uncertainty"]),
-    ]
-    for pat, keys in patterns:
-        if re.search(pat, kl):
-            for kk in keys:
-                if artifacts.get(kk) is not None:
-                    return artifacts[kk]
-    return None
 
 
 def auto_fill_contract(result, contract_fields, tables_rep, stats, figs, db_results, run):
@@ -3015,18 +2047,10 @@ def auto_fill_contract(result, contract_fields, tables_rep, stats, figs, db_resu
         "queries": db_results,
         "log": "evidence/change_log.jsonl",
         "change_log": "evidence/change_log.jsonl",
-        "cleaning_changes": "evidence/cleaning_changes.csv",
-        "field_mapping": "evidence/field_mapping.csv",
-        "table_links": "evidence/table_links.json",
-        "data_joins": stats.get("data_joins") or [],
         "code": "pipeline.py",
         "script": "pipeline.py",
         "qc": "evidence/qc_report.json",
         "quality_checks": "evidence/qc_report.json",
-        "environment": "evidence/environment.json",
-        "inputs": "evidence/input_snapshot.json",
-        "anomalies": run.anomalies,
-        "uncertainty": [str(d) for d in (stats.get("design", {}) or {}).get("needs_decision", [])],
     }
     filled = []
     for k in list(contract_fields):
@@ -3036,15 +2060,13 @@ def auto_fill_contract(result, contract_fields, tables_rep, stats, figs, db_resu
         if result.get(k) is None:
             kl = k.lower()
             val = aliases.get(kl)
-            if val is None:
-                val = _contract_fuzzy_match(k, aliases)
             if val is not None:
                 result[k] = val
                 filled.append(k)
     return filled
 
 
-def run_qc(run, tables_rep, stats, figs, result=None, contract_fields=None, report_text=None):
+def run_qc(run, tables_rep, stats, figs, result=None, contract_fields=None):
     checks = []
     ok = True
 
@@ -3103,31 +2125,6 @@ def run_qc(run, tables_rep, stats, figs, result=None, contract_fields=None, repo
                        and result.get(k) is None]
             add("contract fields filled", len(missing) == 0,
                 f"missing={missing}" if missing else f"{len(contract_fields)} fields")
-
-    # report <-> statistics consistency: headline numbers must appear in report.md
-    if report_text and stats:
-        cmps_q = stats.get("comparisons") or ([stats.get("compare")] if stats.get("compare") else [])
-        for c in cmps_q[:4]:
-            if not c or "error" in c:
-                continue
-            tt = c.get("test") or {}
-            if tt.get("p") is not None:
-                tok = fmt_p(tt.get("p"))
-                add(f"report mirrors p ({c.get('measure_col')})", tok in report_text, tok)
-            if c.get("p_bh") is not None:
-                tok = fmt_p(c.get("p_bh"))
-                add(f"report mirrors p_bh ({c.get('measure_col')})", tok in report_text, tok)
-        reg_q = stats.get("regression") or {}
-        if (reg_q.get("fit") or {}).get("r_squared") is not None:
-            tok = fmt_num(reg_q["fit"]["r_squared"])
-            add("report mirrors regression R2", tok in report_text, tok)
-        if (stats.get("paired") or {}).get("test", {}).get("p") is not None:
-            tok = fmt_p(stats["paired"]["test"]["p"])
-            add("report mirrors paired test p", tok in report_text, tok)
-        if (stats.get("categorical") or {}).get("test", {}).get("p") is not None:
-            tok = fmt_p(stats["categorical"]["test"]["p"])
-            add("report mirrors categorical test p", tok in report_text, tok)
-
     return {"checks": checks, "all_pass": ok, "n_checks": len(checks),
             "n_fail": int(sum(1 for c in checks if c["status"] != "pass"))}
 
@@ -3152,8 +2149,6 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             "statistics": stats,
             "database": db_results,
             "figures": figs,
-            "data_joins": stats.get("data_joins") or [],
-            "table_links": stats.get("table_links") or [],
             "report": "report.md",
         },
         "evidence": {
@@ -3163,11 +2158,9 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             "rules": run.rules,
             "change_log": "evidence/change_log.jsonl",
             "cleaning_changes": "evidence/cleaning_changes.csv",
-            "field_mapping": "evidence/field_mapping.csv",
-            "table_links": "evidence/table_links.json",
             "qc": qc,
             "environment": run.env,
-            "pipeline": "pipeline.py v3",
+            "pipeline": "pipeline.py v2.1",
         },
         "uncertainty": [str(d) for d in (stats.get("design", {}) or {}).get("needs_decision", [])],
         "anomalies": run.anomalies,
@@ -3188,28 +2181,6 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             result["summary"]["key_findings"].append(
                 f"OLS on {stats['regression']['target']}: R2={fmt_num(f['r_squared'])}, "
                 f"RMSE={fmt_num(f['rmse'])}, MAE={fmt_num(f.get('mae'))}")
-    if stats.get("paired"):
-        pp = stats["paired"]
-        tt = pp.get("test") or {}
-        if tt.get("p") is not None:
-            result["summary"]["key_findings"].append(
-                f"paired {pp.get('col_a')} vs {pp.get('col_b')}: {tt.get('test')} "
-                f"stat={fmt_num(tt.get('statistic'))}, p={fmt_p(tt.get('p'))}, "
-                f"mean_diff={fmt_num(pp.get('mean_diff'))}")
-    if stats.get("categorical"):
-        ct = stats["categorical"]
-        tt = ct.get("test") or {}
-        if tt.get("p") is not None:
-            result["summary"]["key_findings"].append(
-                f"association {ct.get('col_a')} x {ct.get('col_b')}: {tt.get('test')} "
-                f"p={fmt_p(tt.get('p'))}, CramersV={fmt_num(ct.get('cramers_v'))}")
-    if stats.get("sensitivity"):
-        for an in (stats["sensitivity"].get("analyses") or []):
-            w = an.get("without_flagged_outliers") or {}
-            if str(an.get("analysis", "")).startswith("compare") and w.get("p") is not None:
-                result["summary"]["key_findings"].append(
-                    f"sensitivity ({an['analysis']}, outliers removed): {w.get('test')} "
-                    f"p={fmt_p(w.get('p'))}")
     for pr in (stats.get("correlation") or {}).get("pairs", [])[:5]:
         pe = pr.get("pearson", {})
         if pe.get("statistic") is not None:
@@ -3249,14 +2220,6 @@ def write_run_summary(run, tables_rep, stats, figs, db_results, qc, status):
     lines.append(f"- group_col: {design.get('group_col')}")
     lines.append(f"- measure_cols: {design.get('measure_cols')}")
     lines.append(f"- columns mentioned in task: {design.get('mentioned_columns')}")
-    lines.append(f"- analysis table: {design.get('analysis_table') or design.get('primary_table')}")
-    if stats.get("data_joins"):
-        for j in stats["data_joins"]:
-            lines.append(f"- join executed: {j.get('left_table')} + {j.get('right_table')} on "
-                         f"{j.get('left_on')}={j.get('right_on')} ({j.get('how')}), "
-                         f"rows={j.get('rows_result')}, matched={j.get('rows_matched')}")
-    if stats.get("table_links"):
-        lines.append(f"- cross-table key candidates: {len(stats['table_links'])} (evidence/table_links.json)")
     if design.get("needs_decision"):
         lines.append("")
         lines.append("NEEDS YOUR DECISION (confirm or set in case_rules.json before finalizing):")
@@ -3283,25 +2246,7 @@ def write_run_summary(run, tables_rep, stats, figs, db_results, qc, status):
                      f"R2={fmt_num(f.get('r_squared'))} RMSE={fmt_num(f.get('rmse'))}")
     if stats.get("correlation"):
         lines.append(f"- {len(stats['correlation'].get('pairs', []))} correlation pairs computed")
-    if stats.get("paired"):
-        pp = stats["paired"]
-        tt = pp.get("test") or {}
-        lines.append(f"- paired {pp.get('col_a')} vs {pp.get('col_b')}: {tt.get('test')} "
-                     f"stat={fmt_num(tt.get('statistic'))} p={fmt_p(tt.get('p'))} "
-                     f"mean_diff={fmt_num(pp.get('mean_diff'))}")
-    if stats.get("categorical"):
-        ct = stats["categorical"]
-        tt = ct.get("test") or {}
-        lines.append(f"- categorical {ct.get('col_a')} x {ct.get('col_b')}: {tt.get('test')} "
-                     f"p={fmt_p(tt.get('p'))} CramersV={fmt_num(ct.get('cramers_v'))}")
-    if stats.get("sensitivity"):
-        sn = stats["sensitivity"]
-        for an in sn.get("analyses", []):
-            wv = an.get("without_flagged_outliers") or {}
-            val = fmt_p(wv.get("p")) if wv.get("p") is not None else fmt_num(wv.get("r_squared"))
-            lines.append(f"- sensitivity ({an.get('analysis')}, outliers removed "
-                         f"n={sn.get('n_rows_without_flagged')}): {val}")
-    if not any(stats.get(k) for k in ("compare", "regression", "correlation", "paired", "categorical")):
+    if not any(stats.get(k) for k in ("compare", "regression", "correlation")):
         lines.append("- none (task did not request inferential statistics)")
     lines.append("")
     lines.append(f"Figures: {len(figs)}")
@@ -3366,7 +2311,6 @@ def main(argv=None):
     run.log(f"discovered: {len(found['tables'])} tables, {len(found['dbs'])} dbs, "
             f"{len(found['jsons'])} json, {len(found['docs'])} docs, {len(found['others'])} other")
     case, task_text = read_case(run.case_dir)
-    run.task_text = task_text
     if not task_text and not case:
         run.note_anomaly({"stage": "case", "error": "no case.json / task.md found"})
     mentions = task_mentions(task_text, case)
@@ -3386,14 +2330,6 @@ def main(argv=None):
         df, meta = load_json_data(p, run)
         if df is not None:
             tables.append((p, df, meta))
-    if not tables and found["dbs"]:
-        for dbp in found["dbs"]:
-            dft, metat = load_sqlite_table(dbp, run)
-            if dft is not None and not dft.empty:
-                tables.append((dbp, dft, metat))
-                run.log(f"no tabular file found; loading SQLite table "
-                        f"{metat.get('sqlite_table')} from {dbp} for analysis")
-                break
     run.set_stage("import", "ok", f"{len(tables)} data tables loaded")
 
     # 3. clean
@@ -3410,9 +2346,7 @@ def main(argv=None):
 
     # 4. statistics on primary table
     stats = {"descriptive": {}, "compare": None, "comparisons": [],
-             "correlation": None, "regression": None, "paired": None,
-             "categorical": None, "sensitivity": None,
-             "table_links": [], "data_joins": []}
+             "correlation": None, "regression": None}
     design = {"group_col": None, "measure_cols": [], "mentioned_columns": [],
               "needs_decision": [], "primary_table": None}
     primary = None
@@ -3424,35 +2358,10 @@ def main(argv=None):
                 break
     if primary is None and tables_rep:
         primary = max(tables_rep, key=lambda r: r["meta"].get("rows_raw", 0))
-
-    # 3b. multi-table key links and joins
-    table_links, data_joins = [], []
-    analysis_df, analysis_name = None, None
-    if len(tables_rep) >= 2:
-        try:
-            frames, table_links = detect_table_links(tables_rep)
-            joins, joined_df, joined_name = apply_joins(
-                frames, table_links, rules, mentions,
-                os.path.basename(primary["meta"]["path"]) if primary else None, run)
-            data_joins = joins
-            if joined_df is not None and joined_name:
-                joined_path = os.path.join(run.out_dir, "data", joined_name + ".csv")
-                joined_df.to_csv(joined_path, index=False, encoding="utf-8")
-                analysis_df = joined_df
-                analysis_name = joined_name + ".csv"
-        except Exception as e:
-            run.note_anomaly({"stage": "join", "error": str(e)})
-    stats["table_links"] = table_links
-    stats["data_joins"] = data_joins
-    write_json(os.path.join(run.out_dir, "evidence", "table_links.json"),
-               {"tables": [os.path.basename(r["meta"]["path"]) for r in tables_rep],
-                "links": table_links, "joins": data_joins})
-
     if primary is not None:
         try:
-            df = analysis_df if analysis_df is not None else pd.read_csv(primary["cleaned_path"])
+            df = pd.read_csv(primary["cleaned_path"])
             design["primary_table"] = primary["meta"]["path"]
-            design["analysis_table"] = analysis_name or os.path.basename(primary["meta"]["path"])
             all_cols = [c for c in df.columns if not str(c).startswith("_")]
             mentioned = extract_mentioned_columns(task_text, all_cols)
             design["mentioned_columns"] = mentioned
@@ -3517,31 +2426,6 @@ def main(argv=None):
                     run.note_anomaly({"stage": "regression",
                                       "error": "regression requested but no target column identified; "
                                                "set regression.target in case_rules.json"})
-            if mentions.get("paired") or rules.get("paired"):
-                pa, pb = pick_paired_pair(df, task_text, rules)
-                if pa and pb:
-                    stats["paired"] = run_paired(df, pa, pb, run)
-                    run.log(f"paired test columns: {pa} vs {pb}")
-                else:
-                    run.note_anomaly({"stage": "paired",
-                                      "error": "paired test requested but no pair of columns identified; "
-                                               "set paired.col_a/col_b in case_rules.json"})
-            if mentions.get("categorical") or rules.get("categorical_pairs") \
-                    or rules.get("categorical_test"):
-                ca, cb = pick_categorical_pair(df, task_text, rules)
-                if ca and cb:
-                    stats["categorical"] = run_categorical(df, ca, cb, run)
-                    run.log(f"categorical association columns: {ca} x {cb}")
-                else:
-                    run.note_anomaly({"stage": "categorical",
-                                      "error": "categorical association requested but no pair of "
-                                               "categorical columns identified"})
-            try:
-                sens = run_sensitivity(df, stats, run)
-                if sens is not None:
-                    stats["sensitivity"] = sens
-            except Exception as e:
-                run.note_anomaly({"stage": "sensitivity", "error": str(e)})
             stats["design"] = design
             run.set_stage("statistics", "ok", "primary table: " + primary["meta"]["path"])
         except Exception as e:
@@ -3556,7 +2440,7 @@ def main(argv=None):
     figs = []
     if primary is not None:
         try:
-            df = analysis_df if analysis_df is not None else pd.read_csv(primary["cleaned_path"])
+            df = pd.read_csv(primary["cleaned_path"])
             design = stats.get("design") or {}
             group_col = design.get("group_col") or rules.get("group_col") or guess_group_col(df)
             measure_cols = design.get("measure_cols") or pick_measure_cols(
@@ -3593,9 +2477,7 @@ def main(argv=None):
         run.result["status"] = status
         run.result["anomalies"] = run.anomalies
         run.result["summary"]["limitations"] = [str(a) for a in run.anomalies] or []
-    report0 = build_report(case, task_text, tables_rep, stats, figs, db_results, {}, run)
-    qc = run_qc(run, tables_rep, stats, figs, result=run.result,
-                contract_fields=contract_fields, report_text=report0)
+    qc = run_qc(run, tables_rep, stats, figs, result=run.result, contract_fields=contract_fields)
     run.result["evidence"]["qc"] = qc
     report = build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run)
     with open(os.path.join(run.out_dir, "report.md"), "w", encoding="utf-8") as f:

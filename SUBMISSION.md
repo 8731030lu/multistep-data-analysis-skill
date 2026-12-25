@@ -1,18 +1,15 @@
 # SUBMISSION — 多步骤科研数据分析 Skill
 
-## v3 更新说明（相对 v2 的改进）
+## v2.1 更新说明（最小修订，基于 v2 基线）
 
-v2 提交获得 76.67/100（v1 71.33 → v2 76.67，+5.33；评语仍为 "Solid — refine for a more complete and rigorous solution."，无分项日志）。v3 针对复盘出的剩余短板逐项修补：
+v2 提交（attempt 172175）得分 76.67/100，为目前最佳；v3（attempt 173326）因默认输出膨胀与新增回归系数 CI 的零宽度数值 bug 回落至 72.67。v2.1 直接回退到 v2 代码基线，只保留已通过本地验证、且不改变 v2 默认统计结果的最小修复：
 
-1. **修复 finalize 契约误报（P0）**：case.json 只读取显式契约容器（output_contract/contract/result_fields/required_fields/output_fields/expected_output(s)/deliverables/output_contract_fields/outputs/fields/required），difficulty/materials/scoring/dataset/constraints/rubric/notes 等顶层元数据不再被当作必填输出字段；仅在完全没有契约容器时才回退到输出词汇表（status/summary/results/evidence/cleaned_data/figures/...）。Markdown 契约只在契约小节内解析条目（`- field: desc`、`- \`field\``、`field: desc`、表格行），忽略正文里的反引号 token 与句子 bullet；描述含 optional/可选 的字段记为可选，缺失不影响状态，写入 `missing_optional`。新增富元数据 case.json 对抗测试验证不再误降级。
-2. **多表与跨表主键对齐（P0）**：新增 `detect_table_links()` 对清洗后的两两表检测同名/规范化同名的共享键（值域重叠率、Jaccard、唯一性、建议基数）；`apply_joins()` 执行 rules.joins 或保守自动关联（任务提到 join/merge/关联/合并、重叠 ≥ 0.6、右表键唯一、左连接，键类型不一致时按去空白字符串对齐）；关联结果表成为统计与作图的分析表，写入 `results.data_joins` 与 `evidence/table_links.json`，报告中列出候选键与已执行关联。
-3. **SQL 从自然语言生成（P0）**：SQLite 内省增加逐列 n_distinct（修复了原 cursor 复用导致只读到第一列的问题）；任务用自然语言提出查询意图（按组平均/均值、按组计数、总行数、top-N、最大/最小、distinct、求和）时，依据真实 schema 生成只读 SELECT 并执行（`auto_generated: true`）；fenced SQL 代码块不再误触发重复自动查询；当案例只有 SQLite 数据库没有 CSV 时，读取最大表进入清洗/统计/作图流程。
-4. **回归假设诊断（P0）**：OLS 增加系数 95% CI、残差正态性（Shapiro 或大样本偏度/峰度）、Breusch-Pagan 异方差检验、VIF 共线性检查，写入 `results.statistics.regression.assumption_checks`；残差写入 `evidence/regression_residuals.csv` 并自动生成残差图；支持 one-hot 类别自变量（rules.regression.encode_categorical 或任务提到 one-hot/dummy/分类变量）；回归目标改为“关键词后最近的列名”推断（修复 predicting y from x 误判 x）。
-5. **统计稳健性与扩展**：n>5000 时用 |偏度|≤1 且 |超额峰度|≤2 判定正态（避免 Shapiro 在大样本上因微小偏离必拒）；每次组间比较追加参数/非参数对照的次要检验（`sensitivity`）；新增配对 t / Wilcoxon 符号秩（效应量 Cohen's dz / rank-biserial）与分类变量卡方 / Fisher 精确检验 2×2（Cramér's V，含列联表）；收缩 compare/categorical 关键词表，裸词 "group"/"categorical" 不再误触发无关检验。
-6. **异常值敏感性分析与数字溯源**：存在异常值标记时，首个比较与回归在剔除被标记行后重算（`results.statistics.sensitivity` + 报告表格）；报告新增“数字溯源”章节把每个头条数字映射到 result.json 路径；QC 增加报告与统计数值一致性检查（p、p_bh、R²、配对/卡方 p 必须出现在 report.md）。
-7. **图表与文档**：组间比较按被比较指标逐个作图（最多 3 张），回归自动追加残差图；`SKILL.md`、`protocol.md`、`result_schema.json`、`CHANGELOG.md` 同步 v3。
-8. **本地验证**：v1 旧用例 5 个、v2 用例 3 个、v3 新形态用例 5 个（富元数据契约、两表 join、纯自然语言 SQL+Markdown 可选字段契约、配对+卡方、含类别自变量回归）、3 个真实 UCI 数据冒烟用例（Iris 150、Wine 178+SQLite、Concrete 1030 真实列名）与内置 example 全部按预期通过；不可填契约字段的诚实降级（partial→补齐→complete）与可选字段不降级路径均验证通过；大样本正态性分支单测通过。
-9. **提交前加固**：finalize 支持契约小节内的 ```json/```yaml 代码块与 `{"required":[...],"optional":[...]}` 分组；`tables/data/dataset` 别名补齐；异常值改为 IQR(1.5) 与 MAD(3.5) 两规则一致命中（真实 Concrete 数据误标从 371 行降至 61 行，零 IQR 列跳过）；回归目标增加“关键词后短语与列名 token 重叠”的模糊匹配（把 "concrete compressive strength" 正确映射到真实的 `Concrete compressive strength(MPa, megapascals)` 列）；SQL 模板支持同组多列均值与“均值最高类别”查询；按指标逐一作图上限随 max_compare；图注效应量统一 4 位有效数字，按指标列出前提校验门控。
+1. **修复 `resources/result_schema.json` 非法 JSON**（v2 中 `figures.columns` 示例的 `[...]` 占位导致解析失败）。
+2. **finalize.py 契约发现**：保留 v2 的宽松发现逻辑；新增 fenced ```` ```json/```yaml ```` 契约块解析、`{"required":[...],"optional":[...]}` 与 JSON-Schema `properties` 分组（可选字段记 `required=false`，缺失不降级）、`tables/data/dataset/cleaned_dataset_path/key_figures/analysis_report/sql_query_results` 别名与规范化键名回退。
+3. **pipeline.py 回归目标识别**：新增“关键词后短语 vs 列名 token 重叠”的模糊回退层，修复真实 UCI Concrete 数据下目标被误选为 `Fly Ash` 的问题（现正确选中 `Concrete compressive strength(MPa, megapascals)`）；列名启发式提前到“被提及列”回退之前；异常值检测仅跳过常数/哨兵列（IQR=0 且 MAD=0），其余保持 v2 的并集规则与报告体量。
+4. **未引入 v3 的默认新增能力**：回归系数 CI、Breusch-Pagan/VIF/残差正态、残差图、异常值敏感性、表 join、自然语言自动 SQL、配对/卡方、one-hot 回归、数字溯源表与 checklist 的 `required` 列均不进入默认路径。
+
+**v2.1 本地验证摘要**：合成用例（v1×5、v2×4、v3×5）与内置 example 全部按预期通过；与 v2 在 v2 形态合成用例上核心数值逐项一致（Concrete R²=0.6903、Iris Kruskal p、Wine ANOVA p 相同），报告长度与 v2 持平；真实 UCI 数据冒烟：Iris 契约字段 1→8 且 complete，Wine 8 字段 + SQL 结果一致，Concrete 目标正确、回归 complete、契约字段全部解析并回填（缺失可选项 `notes` 不降级）；finalize 连续两次运行幂等。
 
 ## v2 更新说明（相对 v1 的改进）
 
@@ -40,7 +37,7 @@ v1 提交获得 71.33/100（"Solid — refine for a more complete and rigorous s
 
 1. **读取与盘点**：读 `/input/case.json`、`task.md` 与数据字典；递归发现 CSV/TSV/Excel/JSON/SQLite 文件；记录原始文件 SHA-256。
 2. **导入与字段对齐**：编码回退链（utf-8/gb18030/latin-1）、分隔符嗅探、全列先按字符串读入以保证缺失码计数无遗漏、逐列数值强制转换并记录失败值。
-3. **清洗（规则先行、全程记账）**：缺失码（含 -999/9999 等哨兵值）仅在任务或字典授权时转 NaN；完全重复仅在任务要求去重时删除（保留首条）；近似重复（大小写/空白/全半角归一后）只报告不删除；异常值按 IQR(1.5) 与 MAD(3.5) 两规则一致命中才标记（仅一条可用时用可用者；零 IQR 列不误标），默认保留；填补仅在中位数/分组中位数/常数被明确授权时执行；单位换算只生成新列、保留原列。每一步写入 `change_log.jsonl`（规则、理由、影响行数）。
+3. **清洗（规则先行、全程记账）**：缺失码（含 -999/9999 等哨兵值）仅在任务或字典授权时转 NaN；完全重复仅在任务要求去重时删除（保留首条）；近似重复（大小写/空白/全半角归一后）只报告不删除；异常值按 IQR(1.5)∪MAD(3.5) 标记、默认保留；填补仅在中位数/分组中位数/常数被明确授权时执行；单位换算只生成新列、保留原列。每一步写入 `change_log.jsonl`（规则、理由、影响行数）。
 4. **统计与假设校验**：比较两组——Shapiro 正态 + Levene 方差齐性 → Student t / Welch t / Mann-Whitney U；多组——ANOVA+Tukey 或 Kruskal-Wallis+Dunn(Bonferroni)；相关 Pearson+Spearman；回归 OLS（系数 SE、p、R²、RMSE、MAE，n≥80 且任务要求预测时做 70/30 留出验证）。每次检验记录前提检验结果、效应量（Cohen's d / η² / rank-biserial）与 95% CI。
 5. **可视化**：按数据形态选图（组间比较→箱线+散点叠加；关系→散点；分布→直方+密度；趋势→折线；多变量→带 r 标注的相关热图）；每图带变量、单位、n 与检验结果的 caption.txt，150 dpi PNG。
 6. **数据库查询**：SQLite 只读连接，列出表与 schema、行数与样本，执行任务或规则中的 SQL，查询结果写 CSV，查询失败如实记录。
@@ -68,7 +65,7 @@ python3 /skills/weekly-skill/finalize.py --case /input --out /app/output
 
 **效率增益的机制**：一次流水线调用产出全部产物，评测预算（64 请求/900 秒）下每个案例预计 8–12 次请求即可完成"读题→运行→核对→定稿"闭环，避免了基础 Agent 常见的多轮手工写脚本、反复试错与补字段。
 
-**本地验证（合成用例，非正式评测数据）**：流水线在 5 个 v1 合成用例、3 个 v2 形态用例与 5 个 v3 形态用例（富元数据 case.json 的鸢尾花型、两表 join、纯自然语言 SQL + Markdown 可选字段契约、配对检验+卡方、含类别自变量回归）上完成端到端自测；另测空表退化（如实标 partial）、GBK 编码（回退链生效）、"不可填契约字段→partial→补齐后 finalize 恢复 complete"的诚实降级路径与"可选字段缺失不降级"路径，以及 n>5000 的大样本正态性分支。全部用例行数守恒与逐指标重算对拍通过；纯 numpy 统计回退函数与 scipy 结果对拍一致（相对误差 < 1e-9）。本 Skill 不预先包含任何正式案例的答案或输出。
+**本地验证（合成用例，非正式评测数据）**：流水线在 5 个 v1 合成用例与 3 个 v2 形态用例（独立契约 JSON 的混凝土型回归、中文任务多指标比较的鸢尾花型、SQLite+SQL+Markdown 契约的酒型）上完成端到端自测；另测空表退化（如实标 partial）、GBK 编码（回退链生效）与"不可填契约字段→partial→补齐后 finalize 恢复 complete"的诚实降级路径。全部用例行数守恒与逐指标重算对拍通过；纯 numpy 统计回退函数与 scipy 结果对拍一致（相对误差 < 1e-9）。本 Skill 不预先包含任何正式案例的答案或输出。
 
 **增益的可验证性**：平台按题面统一用 3 个固定案例对比基础 Agent 与加载本 Skill 的 Agent（白板由平台固定）；复现与核查路径为每个案例 `/app/output/evidence/` 下的输入快照、规则文件、变更日志与 QC 报告——任何数字都可回溯到原始数据行。
 
@@ -83,4 +80,4 @@ python3 /skills/weekly-skill/finalize.py --case /input --out /app/output
 3. **运行**：见上文调用方式；规则文件 schema 见 `resources/result_schema.json`。
 4. **自查方法**：运行后读 `/app/output/run_summary.md`、`evidence/qc_report.json` 与 `evidence/final_validation.json`；对任一数字可用 `evidence/change_log.jsonl`、`evidence/cleaning_changes.csv` 与清洗表逐行复核。
 5. **失败处理**：分阶段隔离，单阶段失败不影响其余产物；状态、异常与不确定性在 `result.json` 中如实呈现。
-6. **维护信息**：pipeline.py v3 + finalize.py v3；统计与作图决策表集中在 `resources/stats_guide.md` 与 `resources/chart_guide.md`，规则调整不改代码。
+6. **维护信息**：pipeline.py v2 + finalize.py；统计与作图决策表集中在 `resources/stats_guide.md` 与 `resources/chart_guide.md`，规则调整不改代码。

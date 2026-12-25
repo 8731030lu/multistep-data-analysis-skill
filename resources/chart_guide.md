@@ -7,13 +7,13 @@ implements this table; use it when adding figures manually.
 
 | Task asks | Data shape | Figure | Notes |
 |-|-|-|-|
-| compare groups | 1 categorical x + 1 numeric y | box plot + overlaid individual points | show spread, median, mean marker; never bars alone; pipeline draws one per compared measure (up to 3) |
+| compare groups | 1 categorical x + 1 numeric y | box plot + overlaid individual points | show spread, median, mean marker; never bars alone |
 | compare groups, summary only | aggregated means with CI, k groups | bar + error bars | error bar = 95% CI or SEM, stated in caption; only when n large and distribution matters little |
 | relationship of 2 numeric variables | 2 numeric | scatter | fit line only if regression requested |
 | distribution of one variable | 1 numeric | histogram + density overlay | bins auto; report n |
 | trend over time/order | ordered x + numeric y | line with markers | do not join across gaps |
 | many numeric variables at once | k >= 3 numeric | annotated correlation heatmap | Pearson r in cells, diverging colormap |
-| model diagnostics | fitted values vs residuals (from evidence/regression_residuals.csv) | residual scatter with zero line | automatic after OLS; caption carries Breusch-Pagan p; supports one-hot predictors |
+| model diagnostics | fitted vs actual, residuals | scatter (y = x line) + residual histogram | only after a regression |
 
 ## 2. Anti-patterns to avoid
 

@@ -44,13 +44,8 @@ are filled from computed output; never type a number by hand into a report.
 - the exact pipeline command, input hashes, library versions, seed,
   pointers to evidence/ (change log, cleaning changes, rules, QC, final validation)
 
-## 10. Number provenance (number -> result.json path)
-- table mapping each headline number (test p, p_bh, effect size, R2, RMSE, MAE,
-  paired/categorical p, sensitivity p/R2, SQL row counts) to its result.json path
-
-## 11. Contract checklist (appended by finalize.py under the next free number)
-- table of every output_contract field with required yes/no, filled yes/no and
-  its source (case.json / contract file / auto-fill alias); required missing
-  fields are named in anomalies and force status=partial; optional gaps are listed
-  in final_validation.json as missing_optional
+## 10. Contract checklist (appended by finalize.py)
+- table of every output_contract field with filled=yes/no and its source
+  (case.json / contract file / auto-fill alias); missing fields are named in
+  anomalies and force status=partial
 
