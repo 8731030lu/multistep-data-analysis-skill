@@ -1,5 +1,5 @@
 {
-  "_doc": "Schemas used by the skill (v2.1). result_schema: final contract written to /app/output/result.json. case_rules: optional agent-written override file /app/work/case_rules.json consumed by pipeline.py.",
+  "_doc": "Schemas used by the skill (v2.1.1). result_schema: final contract written to /app/output/result.json. case_rules: optional agent-written override file /app/work/case_rules.json consumed by pipeline.py.",
   "result_schema": {
     "_doc": "Superset schema. Copy every field of the case's own output_contract into result.json; the pipeline auto-fills common aliases and finalize.py validates and reports missing fields.",
     "case_id": "string, exact id from /input/case.json",
@@ -31,7 +31,7 @@
       "cleaning_changes": "evidence/cleaning_changes.csv (cell-level: table,row_id,column,original,cleaned,rule_id,reason)",
       "qc": "qc_report.json content (row conservation, recompute checks, figure existence, contract fields)",
       "environment": "python/library versions, seed, timestamps",
-      "pipeline": "pipeline.py v2.1"
+      "pipeline": "pipeline.py v2.1.1"
     },
     "uncertainty": ["string: decision items, approximations, assumption caveats"],
     "anomalies": ["string or object: every failure, unknown, skipped requirement"],

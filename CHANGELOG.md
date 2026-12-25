@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.1.1 — 2026-12-25
+
+Pre-submission hardening on top of v2.1 (no platform submission):
+
+- Outlier MAD gate: the MAD(3.5) criterion is applied only when
+  `mad >= 0.5 * iqr` (or IQR = 0); IQR(1.5) always applies. Synthetic v2
+  concrete/iris/wine cases keep 1/1/1 flags (and their sensitivity/statistics
+  unchanged); real UCI Concrete Slag flags drop 301 -> 2 (total 398 -> 99);
+  real Wine malic_acid 9 -> 3.
+- SQLite-only fallback: when /input has no tabular file but has SQLite
+  database(s), the largest table is loaded into a DataFrame and cleaned /
+  analyzed / plotted. CSV+DB cases are unchanged; DB-only smoke case (prose
+  SQL case_3) now completes with tables=1, figures=1 instead of partial.
+- Headerless CSV detection: if the first row is mostly numeric (e.g. raw
+  bezdekIris.data), read with header=None; column names are parsed from task
+  prose (`columns are ...`) when counts match, else `col_1..col_n`.
+- Mention matching: normalized column-name matching also handles concatenated
+  multi-word names (`sepallength` matches "sepal length").
+- Version labels bumped to v2.1.1.
+
 ## v2.1 — 2026-12-25
 
 Minimal-revision candidate rebuilt from the v2 baseline (platform best score

@@ -1,5 +1,12 @@
 # SUBMISSION — 多步骤科研数据分析 Skill
 
+### v2.1.1 加固（2026-12-25，提交前预检修复）
+
+- **异常值 MAD 自适应门控**：仅当 `mad >= 0.5*iqr`（或 `iqr=0`）时才启用 MAD(3.5) 规则，IQR(1.5) 始终生效。合成 v2 三用例异常值标记数保持 1/1/1，真实 UCI Concrete 的 `Blast Furnace Slag` 误标 301→2 行（全表 398→99），真实 Wine 仅 `malic_acid` 9→3。
+- **SQLite-only 回退**：无表格文件但存在 SQLite 数据库时，取最大表作为主分析表走清洗/统计/作图；CSV+DB 并存用例不受影响。仅含 `wine.db` 的 v3 prose_sql 用例从 partial 变为 complete（tables=1, figures=1）。
+- **无表头 CSV 检测与列名规范化**：首行多数为数值时按无表头读取，列名优先从 `task.md` 的 “columns are …” 解析（数量匹配时），否则 `col_1..col_n`；列名提及匹配支持连写形式（`sepallength` ↔ “sepal length”），不再把 4 个数值列全部当成被点名指标。
+- 本地复验：18 用例回归、fresh-dir 隔离运行、3 种 Iris 变体（空格表头/连写表头/无表头）、DB-only 冒烟与 finalize 幂等全部通过。
+
 ## v2.1 更新说明（最小修订，基于 v2 基线）
 
 v2 提交（attempt 172175）得分 76.67/100，为目前最佳；v3（attempt 173326）因默认输出膨胀与新增回归系数 CI 的零宽度数值 bug 回落至 72.67。v2.1 直接回退到 v2 代码基线，只保留已通过本地验证、且不改变 v2 默认统计结果的最小修复：

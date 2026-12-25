@@ -797,11 +797,18 @@ def bh_adjust(pvals):
 
 
 def extract_mentioned_columns(text, columns):
-    """Columns whose name (or underscore->space form) appears as a token in the text."""
+    """Columns whose name (or underscore->space form, or concatenated multi-word
+    form such as sepallength vs 'sepal length') appears as a token in the text."""
     low = (text or "").lower()
     if not low:
         return []
     norm = re.sub(r"[_\-]+", " ", low)
+    toks = re.findall(r"[a-z0-9]+", low)
+    ngrams = set()
+    for i in range(len(toks)):
+        for k in (1, 2, 3):
+            if i + k <= len(toks):
+                ngrams.add("".join(toks[i:i + k]))
     out = []
     for c in columns:
         cl = str(c).strip().lower()
@@ -810,7 +817,12 @@ def extract_mentioned_columns(text, columns):
         cn = re.sub(r"[_\-]+", " ", cl)
         pat = r"(?<![a-z0-9])" + re.escape(cl) + r"(?![a-z0-9])"
         patn = r"(?<![a-z0-9])" + re.escape(cn) + r"(?![a-z0-9])"
-        if re.search(pat, low) or (cn != cl and re.search(patn, norm)):
+        hit = re.search(pat, low) or (cn != cl and re.search(patn, norm))
+        if not hit:
+            compact = re.sub(r"[^a-z0-9]+", "", cl)
+            if len(compact) >= 4 and compact in ngrams:
+                hit = True
+        if hit:
             out.append(c)
     return out
 
@@ -825,6 +837,38 @@ def sniff_delimiter(text):
             if lines and all(line.count(sep) > 0 for line in lines if line.strip()):
                 return sep
         return ","
+
+
+def _is_number_like(v):
+    s = str(v).strip()
+    if not s:
+        return False
+    return re.match(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", s) is not None
+
+
+def _parse_task_column_names(task_text, ncol):
+    """Read an explicit column list from task.md prose, e.g.
+    'The columns are sepal length, sepal width, petal length, petal width, class.'"""
+    if not task_text:
+        return None
+    t = str(task_text)
+    pats = [r"columns?\s*(?:are|is|named|include|:)\s*([^\n\.]+)",
+            r"column\s+names?\s*(?:are|:)\s*([^\n\.]+)",
+            r"列(?:名|名称为|包括|为)[：:\s]*([^\n。]+)"]
+    for pat in pats:
+        m = re.search(pat, t, re.IGNORECASE)
+        if not m:
+            continue
+        seg = m.group(1).strip().strip("`'\"(). ")
+        seg = re.sub(r"\s+and\s+", ", ", seg, flags=re.IGNORECASE)
+        parts = [p.strip().strip("`'\"*").rstrip(".").strip()
+                 for p in re.split(r"[,，;；、]+", seg)]
+        parts = [re.sub(r"^(?:and|以及|和)\s+", "", p, flags=re.IGNORECASE).strip()
+                 for p in parts]
+        parts = [p for p in parts if p]
+        if len(parts) == ncol:
+            return parts
+    return None
 
 
 def load_table(path, run):
@@ -842,20 +886,41 @@ def load_table(path, run):
             meta["encoding"] = enc
             sep = sniff_delimiter(text)
             meta["delimiter"] = sep
+            raw_rows = [r for r in csv.reader(io.StringIO(text), delimiter=sep)
+                        if any(str(c).strip() for c in r)]
+            headerless = False
+            names = None
+            if raw_rows and len(raw_rows[0]) >= 2:
+                n_num = sum(1 for c in raw_rows[0] if _is_number_like(c))
+                headerless = n_num >= 2 and n_num >= len(raw_rows[0]) / 2.0
+            if headerless:
+                names = _parse_task_column_names(getattr(run, "task_text", ""), len(raw_rows[0]))
+                if names:
+                    meta["columns_source"] = "task"
+                else:
+                    names = ["col_" + str(i + 1) for i in range(len(raw_rows[0]))]
+                    meta["columns_source"] = "generated"
+                meta["headerless"] = True
             if pd is None:
-                # pure-python fallback
-                rows = list(csv.reader(io.StringIO(text), delimiter=sep))
-                if not rows:
+                if not raw_rows:
                     raise RuntimeError("empty file")
-                header = [str(c).strip() for c in rows[0]]
-                data = rows[1:]
+                if headerless:
+                    header = names
+                    data = raw_rows
+                else:
+                    header = [str(c).strip() for c in raw_rows[0]]
+                    data = raw_rows[1:]
                 df = pd.DataFrame(data, columns=header) if data else pd.DataFrame(columns=header)
                 df = _map_df(df, lambda v: str(v) if v is not None else "")
             else:
-                df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str,
-                                 keep_default_na=False, skipinitialspace=False)
+                if headerless:
+                    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, header=None,
+                                     names=names, keep_default_na=False, skipinitialspace=False)
+                else:
+                    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str,
+                                     keep_default_na=False, skipinitialspace=False)
                 df.columns = [str(c).strip() for c in df.columns]
-            meta["loader"] = "csv(" + (sep or ",") + ")"
+            meta["loader"] = "csv(" + (sep or ",") + (",headerless" if headerless else "") + ")"
         meta["rows_raw"] = int(len(df))
         meta["columns_raw"] = list(df.columns)
         return df, meta
@@ -1214,18 +1279,26 @@ def clean_table(df, meta, run, mentions, dictionary):
         iqr = q3 - q1
         med = s.median()
         mad = (s - med).abs().median()
-        if iqr <= 0 and mad <= 0:
+        iqr_ok = iqr > 0
+        mad_ok = mad > 0 and (not iqr_ok or mad >= 0.5 * iqr)
+        if not iqr_ok and not mad_ok:
             continue  # constant-ish column: outlier flags are meaningless
-        flags = df[col].map(lambda v: False if (isinstance(v, float) and math.isnan(v))
-                            else (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr or
-                                  (mad > 0 and abs(v - med) > 3.5 * 1.4826 * mad)))
+
+        def _is_outlier(v):
+            if isinstance(v, float) and math.isnan(v):
+                return False
+            iqr_out = iqr_ok and (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr)
+            mad_out = mad_ok and abs(v - med) > 3.5 * 1.4826 * mad
+            return bool(iqr_out or mad_out)
+
+        flags = df[col].map(_is_outlier)
         n_flags = int(flags.sum())
         if n_flags:
             df["_flag_outlier_" + col] = flags.astype(int).values
             row_ids = [int(x) for x in df.loc[flags, "_row_id"].tolist()]
             outlier_report[col] = {"n_flags": n_flags, "row_ids": row_ids[:500],
                                    "row_ids_total": n_flags,
-                                   "method": "IQR(1.5) union MAD(3.5)"}
+                                   "method": "IQR(1.5) union MAD(3.5), MAD only when mad >= 0.5*IQR"}
     rep["outliers"] = outlier_report
     action = rules.get("outlier_action") or "keep"
     if outlier_report and action in ("drop", "cap"):
@@ -1819,7 +1892,7 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
     lines.append("# " + t("Analysis report", "分析报告"))
     lines.append("")
     lines.append(f"- case_id: `{case.get('case_id', 'UNKNOWN')}`")
-    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.1', '流水线 v2.1')}, seed {run.seed})")
+    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.1.1', '流水线 v2.1.1')}, seed {run.seed})")
     lines.append("")
     lines.append("## 1. " + t("Objective", "研究目标"))
     obj = case.get("title") or case.get("task") or (task_text.strip().splitlines()[0] if task_text else "")
@@ -2160,7 +2233,7 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             "cleaning_changes": "evidence/cleaning_changes.csv",
             "qc": qc,
             "environment": run.env,
-            "pipeline": "pipeline.py v2.1",
+            "pipeline": "pipeline.py v2.1.1",
         },
         "uncertainty": [str(d) for d in (stats.get("design", {}) or {}).get("needs_decision", [])],
         "anomalies": run.anomalies,
@@ -2311,6 +2384,7 @@ def main(argv=None):
     run.log(f"discovered: {len(found['tables'])} tables, {len(found['dbs'])} dbs, "
             f"{len(found['jsons'])} json, {len(found['docs'])} docs, {len(found['others'])} other")
     case, task_text = read_case(run.case_dir)
+    run.task_text = task_text
     if not task_text and not case:
         run.note_anomaly({"stage": "case", "error": "no case.json / task.md found"})
     mentions = task_mentions(task_text, case)
@@ -2330,6 +2404,46 @@ def main(argv=None):
         df, meta = load_json_data(p, run)
         if df is not None:
             tables.append((p, df, meta))
+    # SQLite-only fallback: when no tabular file loaded, analyze the largest
+    # table of the available SQLite database(s) as the primary table.
+    if not tables and found["dbs"]:
+        best_db = None
+        for dbp in found["dbs"]:
+            try:
+                if not is_sqlite(dbp):
+                    continue
+                con = sqlite3.connect("file:" + dbp.replace("\\", "/") + "?mode=ro", uri=True)
+                cur = con.cursor()
+                tnames = [r[0] for r in cur.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+                for tn in tnames:
+                    try:
+                        q = 'SELECT COUNT(*) FROM "' + str(tn).replace('"', '""') + '"'
+                        nrows = cur.execute(q).fetchone()[0]
+                    except Exception:
+                        continue
+                    if best_db is None or nrows > best_db[0]:
+                        best_db = (int(nrows), dbp, str(tn))
+                con.close()
+            except Exception as e:
+                run.log(f"sqlite fallback probe failed for {dbp}: {e}")
+        if best_db is not None:
+            nrows, dbp, tn = best_db
+            try:
+                con = sqlite3.connect("file:" + dbp.replace("\\", "/") + "?mode=ro", uri=True)
+                df = pd.read_sql_query('SELECT * FROM "' + tn.replace('"', '""') + '"', con)
+                con.close()
+                df = _map_df(df, lambda v: "" if (v is None or (isinstance(v, float) and math.isnan(v)))
+                             else str(v))
+                meta = {"path": dbp, "sha256": sha256_file(dbp), "bytes": os.path.getsize(dbp),
+                        "loader": "sqlite:" + tn, "encoding": None, "delimiter": None,
+                        "rows_raw": int(len(df)), "columns_raw": list(df.columns),
+                        "sqlite_table": tn}
+                tables.append((dbp, df, meta))
+                run.log(f"sqlite-only fallback: table {tn} from {dbp} ({len(df)} rows)")
+            except Exception as e:
+                run.note_anomaly({"stage": "import", "file": dbp,
+                                  "error": "sqlite table load failed: " + str(e)})
     run.set_stage("import", "ok", f"{len(tables)} data tables loaded")
 
     # 3. clean
