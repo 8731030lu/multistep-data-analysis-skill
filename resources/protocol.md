@@ -1,4 +1,4 @@
-# Multistep Data Analysis — Full Operating Protocol (v2.2)
+# Multistep Data Analysis — Full Operating Protocol (v2)
 
 Reference used by the skill when more detail is needed than SKILL.md carries.
 `pipeline.py` implements every stage below; `finalize.py` closes the output

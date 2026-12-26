@@ -8,7 +8,7 @@ description: >-
   queries research data and must return reproducible numbers and evidence.
 ---
 
-# Multistep Scientific Data Analysis (v2.2)
+# Multistep Scientific Data Analysis (v2)
 
 One deterministic pipeline does the analysis; you read the case, run two commands,
 confirm decisions, close gaps, and finalize. Do not hand-write the whole chain

@@ -47,61 +47,37 @@ def read_text(path):
         return f.read()
 
 
-def add_fields(fields, name, desc="", source="", required=True):
+def add_fields(fields, name, desc="", source=""):
     name = str(name).strip().strip("`*\"' ")
     if not name or len(name) > 80 or " " in name:
         return
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
         return
-    desc_s = str(desc)
-    if "optional" in desc_s.lower() or "可选" in desc_s:
-        required = False
     if name not in fields:
-        fields[name] = {"description": desc_s[:300], "source": source,
-                        "required": bool(required)}
-    elif required and not fields[name].get("required", True):
-        fields[name]["required"] = True
+        fields[name] = {"description": str(desc)[:300], "source": source}
 
 
-def fields_from_json_obj(obj, fields, source, required=True):
+def fields_from_json_obj(obj, fields, source):
     if isinstance(obj, dict):
         # wrappers commonly used by contract documents
-        for wrap in ("output_contract", "outputContract", "contract", "required_outputs",
-                     "result_fields", "required_fields", "optional_fields", "fields",
-                     "outputs", "deliverables"):
+        for wrap in ("output_contract", "required_outputs", "result_fields",
+                     "required_fields", "fields", "outputs", "deliverables"):
             if isinstance(obj.get(wrap), (dict, list)):
-                fields_from_json_obj(obj[wrap], fields, source,
-                                     required=bool(required) and wrap != "optional_fields")
-        if isinstance(obj.get("required"), list):
-            for nm in obj["required"]:
-                if isinstance(nm, str):
-                    add_fields(fields, nm, "", source, required=required)
-        if isinstance(obj.get("optional"), list):
-            for nm in obj["optional"]:
-                if isinstance(nm, str):
-                    add_fields(fields, nm, "", source, required=False)
-        if isinstance(obj.get("properties"), dict):
-            req_names = {str(x) for x in obj["required"]} if isinstance(obj.get("required"), list) else None
-            for pk, pv in obj["properties"].items():
-                desc = pv if isinstance(pv, str) else json.dumps(pv, ensure_ascii=False, default=str)
-                is_req = bool(required) and (req_names is None or str(pk) in req_names)
-                add_fields(fields, pk, desc, source, required=is_req)
-        skip = ("output_contract", "outputContract", "contract", "required_outputs",
-                "result_fields", "required_fields", "optional_fields", "fields",
-                "outputs", "deliverables", "properties", "required", "optional")
+                fields_from_json_obj(obj[wrap], fields, source)
         for k, v in obj.items():
-            if str(k).startswith("_") or k in skip:
+            if str(k).startswith("_") or k in ("output_contract", "required_outputs",
+                                               "result_fields", "required_fields",
+                                               "fields", "outputs", "deliverables"):
                 continue
             desc = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
-            add_fields(fields, k, desc, source, required=required)
+            add_fields(fields, k, desc, source)
     elif isinstance(obj, list):
         for item in obj:
             if isinstance(item, str):
-                add_fields(fields, item, "", source, required=required)
+                add_fields(fields, item, "", source)
             elif isinstance(item, dict) and (item.get("name") or item.get("field")):
                 add_fields(fields, item.get("name") or item.get("field"),
-                           item.get("description") or item.get("type") or "", source,
-                           required=bool(required) and not bool(item.get("optional")))
+                           item.get("description") or item.get("type") or "", source)
 
 
 def fields_from_text(text, fields, source):
@@ -126,38 +102,6 @@ def fields_from_text(text, fields, source):
         # inline backticked names on a contract-ish line
         for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", ln):
             add_fields(fields, tok, ln.strip()[:200], source)
-
-
-def _parse_fenced_blocks(text, fields, source):
-    """Parse fenced ```json / ```yaml blocks in a contract document. Used only
-    when the v2 line scanner found zero fields in that file."""
-    in_fence = False
-    fence_lines = []
-    for ln in text.splitlines():
-        if ln.strip().startswith("```"):
-            if not in_fence:
-                in_fence = True
-                fence_lines = []
-            else:
-                in_fence = False
-                block = "\n".join(fence_lines).strip()
-                if block:
-                    try:
-                        obj = json.loads(block)
-                        if isinstance(obj, (dict, list)):
-                            fields_from_json_obj(obj, fields, source)
-                            continue
-                    except Exception:
-                        pass
-                    for fl in fence_lines:
-                        if not fl.strip() or fl[:1].isspace():
-                            continue
-                        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*[:：]\s*(.*)$", fl.strip())
-                        if m:
-                            add_fields(fields, m.group(1), m.group(2).strip().strip("\"'"), source)
-            continue
-        if in_fence:
-            fence_lines.append(ln)
 
 
 def discover_contract(case_dir):
@@ -197,11 +141,8 @@ def discover_contract(case_dir):
                             fields[k] = v
                     sources.append(rel)
                 elif fn.lower().endswith((".md", ".txt", ".yaml", ".yml", ".rst")):
-                    text = read_text(p)
                     sub = {}
-                    fields_from_text(text, sub, rel)
-                    if not sub:
-                        _parse_fenced_blocks(text, sub, rel)
+                    fields_from_text(read_text(p), sub, rel)
                     for k, v in sub.items():
                         if k not in fields:
                             fields[k] = v
@@ -228,31 +169,21 @@ def infer_artifacts(out_dir, result):
         "cleaned_csv": cleaned[0] if cleaned else None,
         "cleaned_data_files": cleaned,
         "cleaned_tables": cleaned,
-        "cleaned_dataset_path": cleaned[0] if cleaned else None,
-        "cleaned_dataset": cleaned[0] if cleaned else None,
         "data_files": cleaned,
-        "tables": cleaned,
-        "data": cleaned,
-        "datasets": cleaned,
-        "dataset": cleaned[0] if cleaned else None,
         "cleaned_rows": (result.get("results", {}).get("cleaning") or [{}])[0].get("rows_cleaned"),
         "figures": figs,
         "figure_paths": figs,
         "figure_files": figs,
-        "key_figures": figs,
         "plots": figs,
         "charts": figs,
         "statistics": stats,
         "stats": stats,
         "statistics_file": "statistics.json",
         "report": "report.md",
-        "analysis_report": "report.md",
         "report_path": "report.md",
         "report_file": "report.md",
         "database": result.get("results", {}).get("database") or [],
         "sql_results": result.get("results", {}).get("database") or [],
-        "sql_query_results": result.get("results", {}).get("database") or [],
-        "query_results": result.get("results", {}).get("database") or [],
         "queries": result.get("results", {}).get("database") or [],
         "log": "evidence/change_log.jsonl",
         "change_log": "evidence/change_log.jsonl",
@@ -309,18 +240,11 @@ def main(argv=None):
     results_sub = result.get("results") or {}
 
     filled_now = []
-    art_norm = {}
-    for ak in artifacts:
-        art_norm.setdefault(re.sub(r"[^a-z0-9]", "", ak.lower()), ak)
     for k in fields:
         if result.get(k) is not None:
             continue
         kl = k.lower()
         val = artifacts.get(kl)
-        if val is None:
-            ak = art_norm.get(re.sub(r"[^a-z0-9]", "", kl))
-            if ak is not None:
-                val = artifacts.get(ak)
         if val is None and k in results_sub:
             val = results_sub[k]
         if val is None:
@@ -335,16 +259,14 @@ def main(argv=None):
     # build/update checklist
     checklist = []
     missing = []
-    missing_optional = []
     for k, meta in fields.items():
         present = result.get(k) is not None
-        req = bool(meta.get("required", True))
         if not present:
-            if req:
-                missing.append(k)
-            else:
-                missing_optional.append(k)
-        checklist.append({"field": k, "required": req, "filled": present,
+            missing.append(k)
+        else:
+            if "filled" not in result or result.get(k) is None:
+                pass
+        checklist.append({"field": k, "required": True, "filled": present,
                           "description": meta.get("description", ""),
                           "source": meta.get("source", "")})
     result["contract_checklist"] = checklist
@@ -414,16 +336,10 @@ def main(argv=None):
     chk("referenced artifact paths exist", len(ref_bad) == 0, str(ref_bad))
     chk("found contract fields", len(fields) > 0, f"{len(fields)} fields from {sources}")
     chk("all contract fields filled", len(missing) == 0,
-        f"missing={missing}" if missing else f"{len(fields)} fields"
-        + (f" (optional missing: {missing_optional})" if missing_optional else ""))
+        f"missing={missing}" if missing else f"{len(fields)} fields")
     validation = {"checks": checks, "all_pass": all(c["status"] == "pass" for c in checks),
                   "contract_sources": sources, "contract_fields": sorted(fields.keys()),
-                  "required_fields": sorted(k for k, m in fields.items()
-                                            if m.get("required", True)),
-                  "optional_fields": sorted(k for k, m in fields.items()
-                                            if not m.get("required", True)),
-                  "filled_now": filled_now, "missing": missing,
-                  "missing_optional": missing_optional, "status": result.get("status")}
+                  "filled_now": filled_now, "missing": missing, "status": result.get("status")}
     with open(os.path.join(args.out, "evidence", "final_validation.json"), "w", encoding="utf-8") as f:
         json.dump(validation, f, ensure_ascii=False, indent=2, default=str)
 
@@ -447,7 +363,6 @@ def main(argv=None):
 
     print(json.dumps({"status": result.get("status"), "case_id": result.get("case_id"),
                       "contract_fields": len(fields), "missing": missing,
-                      "missing_optional": missing_optional,
                       "filled_now": [x["field"] for x in filled_now],
                       "all_pass": validation["all_pass"]}, ensure_ascii=False))
     return 0

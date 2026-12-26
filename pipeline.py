@@ -827,38 +827,6 @@ def sniff_delimiter(text):
         return ","
 
 
-def _is_number_like(v):
-    s = str(v).strip()
-    if not s:
-        return False
-    return re.match(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", s) is not None
-
-
-def _parse_task_column_names(task_text, ncol):
-    """Read an explicit column list from task.md prose, e.g.
-    'The columns are sepal length, sepal width, petal length, petal width, class.'"""
-    if not task_text:
-        return None
-    t = str(task_text)
-    pats = [r"columns?\s*(?:are|is|named|include|:)\s*([^\n\.]+)",
-            r"column\s+names?\s*(?:are|:)\s*([^\n\.]+)",
-            r"列(?:名|名称为|包括|为)[：:\s]*([^\n。]+)"]
-    for pat in pats:
-        m = re.search(pat, t, re.IGNORECASE)
-        if not m:
-            continue
-        seg = m.group(1).strip().strip("`'\"(). ")
-        seg = re.sub(r"\s+and\s+", ", ", seg, flags=re.IGNORECASE)
-        parts = [p.strip().strip("`'\"*").rstrip(".").strip()
-                 for p in re.split(r"[,，;；、]+", seg)]
-        parts = [re.sub(r"^(?:and|以及|和)\s+", "", p, flags=re.IGNORECASE).strip()
-                 for p in parts]
-        parts = [p for p in parts if p]
-        if len(parts) == ncol:
-            return parts
-    return None
-
-
 def load_table(path, run):
     """Load one tabular file into a string DataFrame plus metadata."""
     meta = {"path": path, "sha256": sha256_file(path), "bytes": os.path.getsize(path),
@@ -874,41 +842,20 @@ def load_table(path, run):
             meta["encoding"] = enc
             sep = sniff_delimiter(text)
             meta["delimiter"] = sep
-            raw_rows = [r for r in csv.reader(io.StringIO(text), delimiter=sep)
-                        if any(str(c).strip() for c in r)]
-            headerless = False
-            names = None
-            if raw_rows and len(raw_rows[0]) >= 2:
-                n_num = sum(1 for c in raw_rows[0] if _is_number_like(c))
-                headerless = n_num >= 2 and n_num >= len(raw_rows[0]) / 2.0
-            if headerless:
-                names = _parse_task_column_names(getattr(run, "task_text", ""), len(raw_rows[0]))
-                if names:
-                    meta["columns_source"] = "task"
-                else:
-                    names = ["col_" + str(i + 1) for i in range(len(raw_rows[0]))]
-                    meta["columns_source"] = "generated"
-                meta["headerless"] = True
             if pd is None:
-                if not raw_rows:
+                # pure-python fallback
+                rows = list(csv.reader(io.StringIO(text), delimiter=sep))
+                if not rows:
                     raise RuntimeError("empty file")
-                if headerless:
-                    header = names
-                    data = raw_rows
-                else:
-                    header = [str(c).strip() for c in raw_rows[0]]
-                    data = raw_rows[1:]
+                header = [str(c).strip() for c in rows[0]]
+                data = rows[1:]
                 df = pd.DataFrame(data, columns=header) if data else pd.DataFrame(columns=header)
                 df = _map_df(df, lambda v: str(v) if v is not None else "")
             else:
-                if headerless:
-                    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, header=None,
-                                     names=names, keep_default_na=False, skipinitialspace=False)
-                else:
-                    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str,
-                                     keep_default_na=False, skipinitialspace=False)
+                df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str,
+                                 keep_default_na=False, skipinitialspace=False)
                 df.columns = [str(c).strip() for c in df.columns]
-            meta["loader"] = "csv(" + (sep or ",") + (",headerless" if headerless else "") + ")"
+            meta["loader"] = "csv(" + (sep or ",") + ")"
         meta["rows_raw"] = int(len(df))
         meta["columns_raw"] = list(df.columns)
         return df, meta
@@ -1457,7 +1404,7 @@ def pick_measure_cols(df, task_text, rules, limit=8, exclude=None):
     return cands[:limit]
 
 
-def _infer_regression_target_base(df, run, task_text, case):
+def infer_regression_target(df, run, task_text, case):
     """Decide the regression target: explicit config first, then target columns
     named near a predict/regress keyword in the task, then any column named in
     the task, then name heuristics, then the last numeric non-ID column."""
@@ -1492,53 +1439,6 @@ def _infer_regression_target_base(df, run, task_text, case):
         if re.search(r"(target|response|strength|y)\b", str(c), re.IGNORECASE):
             return c
     return cands[-1] if cands else None
-
-
-def infer_regression_target(df, run, task_text, case):
-    """v2 base selection plus a conservative conditional correction: if the
-    selected column shares no significant tokens with the phrase after a
-    predict/regress keyword while another numeric column does, prefer that one."""
-    base = _infer_regression_target_base(df, run, task_text, case)
-    try:
-        text = task_text or ""
-        cands = measure_candidates(df)
-        kws = ("predict", "prediction", "regress", "fit", "estimate", "model",
-               "预测", "回归", "拟合", "估计", "模型")
-        stop_toks = {"of", "in", "a", "an", "the", "component", "kg", "mixture",
-                     "mpa", "megapascals", "day", "days", "per", "and", "or", "to", "by"}
-
-        def _toks(name):
-            return [t for t in re.findall(r"[a-z0-9]+", str(name).lower())
-                    if t not in stop_toks]
-
-        base_toks = set(_toks(base)) if base is not None else set()
-        best_fuzzy, best_seg = None, ""
-        for kw in kws:
-            for m in re.finditer(re.escape(kw), text, re.IGNORECASE):
-                seg = text[m.end():m.end() + 80].lower()
-                seg_tokens = set(re.findall(r"[a-z0-9]+", seg))
-                for c in cands:
-                    ctoks = _toks(c)
-                    if not ctoks:
-                        continue
-                    hit = sum(1 for t in ctoks if t in seg_tokens)
-                    frac = hit / len(ctoks)
-                    single_ok = (len(ctoks) == 1 and hit == 1 and
-                                 re.search(r"(?<![a-z0-9])" + re.escape(ctoks[0]) + r"(?![a-z0-9])", seg))
-                    if hit >= 2 or (len(ctoks) <= 2 and single_ok):
-                        score = (m.start(), -frac)
-                        if best_fuzzy is None or score < best_fuzzy[0]:
-                            best_fuzzy = (score, c)
-                            best_seg = seg
-        if best_fuzzy is not None and best_fuzzy[1] != base:
-            seg_tokens = set(re.findall(r"[a-z0-9]+", best_seg))
-            base_hit = sum(1 for t in base_toks if t in seg_tokens)
-            base_frac = base_hit / len(base_toks) if base_toks else 0.0
-            if base_frac < 0.5:
-                return best_fuzzy[1]
-    except Exception:
-        pass
-    return base
 
 
 def descriptive(df, group_col=None, measure_cols=None):
@@ -1885,7 +1785,7 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
     lines.append("# " + t("Analysis report", "分析报告"))
     lines.append("")
     lines.append(f"- case_id: `{case.get('case_id', 'UNKNOWN')}`")
-    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.2', '流水线 v2.2')}, seed {run.seed})")
+    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2', '流水线 v2')}, seed {run.seed})")
     lines.append("")
     lines.append("## 1. " + t("Objective", "研究目标"))
     obj = case.get("title") or case.get("task") or (task_text.strip().splitlines()[0] if task_text else "")
@@ -2226,7 +2126,7 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             "cleaning_changes": "evidence/cleaning_changes.csv",
             "qc": qc,
             "environment": run.env,
-            "pipeline": "pipeline.py v2.2",
+            "pipeline": "pipeline.py v2",
         },
         "uncertainty": [str(d) for d in (stats.get("design", {}) or {}).get("needs_decision", [])],
         "anomalies": run.anomalies,
@@ -2377,7 +2277,6 @@ def main(argv=None):
     run.log(f"discovered: {len(found['tables'])} tables, {len(found['dbs'])} dbs, "
             f"{len(found['jsons'])} json, {len(found['docs'])} docs, {len(found['others'])} other")
     case, task_text = read_case(run.case_dir)
-    run.task_text = task_text
     if not task_text and not case:
         run.note_anomaly({"stage": "case", "error": "no case.json / task.md found"})
     mentions = task_mentions(task_text, case)
@@ -2397,46 +2296,6 @@ def main(argv=None):
         df, meta = load_json_data(p, run)
         if df is not None:
             tables.append((p, df, meta))
-    # SQLite-only fallback: when no tabular file loaded, analyze the largest
-    # table of the available SQLite database(s) as the primary table.
-    if not tables and found["dbs"]:
-        best_db = None
-        for dbp in found["dbs"]:
-            try:
-                if not is_sqlite(dbp):
-                    continue
-                con = sqlite3.connect("file:" + dbp.replace("\\", "/") + "?mode=ro", uri=True)
-                cur = con.cursor()
-                tnames = [r[0] for r in cur.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-                for tn in tnames:
-                    try:
-                        q = 'SELECT COUNT(*) FROM "' + str(tn).replace('"', '""') + '"'
-                        nrows = cur.execute(q).fetchone()[0]
-                    except Exception:
-                        continue
-                    if best_db is None or nrows > best_db[0]:
-                        best_db = (int(nrows), dbp, str(tn))
-                con.close()
-            except Exception as e:
-                run.log(f"sqlite fallback probe failed for {dbp}: {e}")
-        if best_db is not None:
-            nrows, dbp, tn = best_db
-            try:
-                con = sqlite3.connect("file:" + dbp.replace("\\", "/") + "?mode=ro", uri=True)
-                df = pd.read_sql_query('SELECT * FROM "' + tn.replace('"', '""') + '"', con)
-                con.close()
-                df = _map_df(df, lambda v: "" if (v is None or (isinstance(v, float) and math.isnan(v)))
-                             else str(v))
-                meta = {"path": dbp, "sha256": sha256_file(dbp), "bytes": os.path.getsize(dbp),
-                        "loader": "sqlite:" + tn, "encoding": None, "delimiter": None,
-                        "rows_raw": int(len(df)), "columns_raw": list(df.columns),
-                        "sqlite_table": tn}
-                tables.append((dbp, df, meta))
-                run.log(f"sqlite-only fallback: table {tn} from {dbp} ({len(df)} rows)")
-            except Exception as e:
-                run.note_anomaly({"stage": "import", "file": dbp,
-                                  "error": "sqlite table load failed: " + str(e)})
     run.set_stage("import", "ok", f"{len(tables)} data tables loaded")
 
     # 3. clean

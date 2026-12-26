@@ -1,44 +1,5 @@
 # Changelog
 
-## v2.2 — 2026-12-26
-
-Candidate rebuilt from the v2 baseline (platform best 76.67/100, attempt 172175)
-with strictly conditional additions only; v2 default behavior on inputs v2
-already handled is kept identical.
-
-- `resources/result_schema.json`: fixed invalid JSON placeholder (`[...]` in
-  the figures.columns example).
-- `finalize.py`: keeps v2's permissive discovery and v2's behavior on every
-  input v2 already handled; adds:
-  * fenced ```json / ```yaml contract block parsing ONLY when the v2 line
-    scanner finds zero fields in that contract file;
-  * `required` / `optional` lists and JSON-Schema `properties` handling
-    (optional fields carry required=false; missing optional fields do not
-    force status=partial);
-  * extra artifact aliases (tables / data / datasets / dataset /
-    cleaned_dataset_path / key_figures / analysis_report / sql_query_results)
-    and normalized-key lookup, used only when a contract field is otherwise
-    missing.
-- `pipeline.py`:
-  * regression target: v2 selection is kept; a conditional correction replaces
-    it only when the selected column shares < 50% of its tokens with the phrase
-    after a predict/regress keyword while another column matches that phrase
-    (fixes long names such as "Concrete compressive strength(MPa, megapascals)"
-    without changing v2-shaped cases);
-  * SQLite-only fallback: if no tabular file is present, the largest table of
-    the available SQLite database is loaded as the primary table (CSV+DB
-    inputs are untouched);
-  * headerless CSV detection: if the first row is mostly numeric (>= 2 numeric
-    cells and >= 50%), read with header=None; column names are parsed from
-    task.md "columns are ..." prose when the count matches, else col_1..col_n.
-- Deliberately NOT included (reverted from v2.1/v2.1.1): adaptive MAD outlier
-  gate (v2 IQR union MAD rule kept exactly), n-gram column mention matching
-  (v2 matching kept exactly), finalize explicit-container override (v2
-  permissive discovery kept exactly), and all v3-only features.
-- Local golden diff: all v2-shaped cases (v1 x5, v2 x4, v3-shaped 5 except
-  conditional improvements, example) keep identical core outputs/report text
-  (only timestamps/paths/version string differ).
-
 ## v2 — 2026-12-20
 
 Changes relative to v1 (platform score 71.33/100, "Solid — refine for a more

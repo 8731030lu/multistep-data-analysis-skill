@@ -1,16 +1,5 @@
 # SUBMISSION — 多步骤科研数据分析 Skill
 
-## v2.2 更新说明（基于 v2 基线的条件增量，2026-12-26）
-
-背景：v2（#172175，76.67）是当前最佳；v3（#173326，72.67）与 v2.1.1（#181007，69.67）的默认行为改动均未提升平台分数。v2.2 直接以 v2 代码为基线，只保留“仅当 v2 失败/未覆盖时才触发”的条件增量：
-
-1. `result_schema.json` 修复非法 JSON 占位（纯合规）；
-2. `finalize.py`：保留 v2 的宽松发现与已能解析字段的行为；仅当某契约文件用 v2 行扫描得到 0 字段时才解析 fenced JSON/YAML；新增 required/optional 列表与 JSON-Schema properties（可选字段缺失不降级）；仅当契约字段原本缺失时用新增别名/规范化键名回填；
-3. `pipeline.py`：保留 v2 回归目标选择，仅当所选列与“predict/regress”后短语 token 重叠 <50% 且有更匹配列时才替换（真实长列名 Concrete 目标修正）；无表格文件且存在 SQLite 时装载最大表作为主表；首行多数为数值时按无表头 CSV 读取并从 task 的 “columns are …” 解析列名；
-4. 明确撤销 v2.1/v2.1.1 的异常值 MAD 门控、n-gram 列名匹配、finalize 显式容器覆盖与 case_id 强制 checklist，异常值规则与列名匹配保持 v2 原样。
-
-本地黄金对比：v2 形态用例核心输出/报告文本（除时间戳、路径、版本号）与 v2 完全一致；真实数据/条件用例：真实 Iris 契约 1→8 字段、真实 Concrete 目标修正且 complete、仅 DB 的 prose_sql 用例由 partial→complete；18 用例全量回归与 finalize 幂等通过。尚未提交平台。
-
 ## v2 更新说明（相对 v1 的改进）
 
 v1 提交获得 71.33/100（"Solid — refine for a more complete and rigorous solution."，无分项日志）。v2 针对五处不足逐项修补：
