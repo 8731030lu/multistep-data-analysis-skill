@@ -1,4 +1,4 @@
-# Multistep Data Analysis — Full Operating Protocol (v2.1.1)
+# Multistep Data Analysis — Full Operating Protocol (v2.2)
 
 Reference used by the skill when more detail is needed than SKILL.md carries.
 `pipeline.py` implements every stage below; `finalize.py` closes the output
@@ -36,10 +36,22 @@ by file name). Every input file hash (sha256) is recorded in evidence.
   for deduplication. Key dedupe: mode=key with keys + keep. Near duplicates after
   case/whitespace/full-width normalization are reported only.
 - Outliers: IQR 1.5 union MAD 3.5 on numeric columns with > 8 observations and
-  > 10 distinct values; the MAD criterion is only applied when mad >= 0.5*IQR
-  (or IQR = 0), which avoids over-flagging skewed / zero-inflated real columns
-  (e.g. Blast Furnace Slag) while keeping ordinary outliers flagged; default
-  action keep + flag; rules may choose drop or cap (cap uses IQR bounds).
+  > 10 distinct values; default action keep + flag; rules may choose drop or cap.
+- Imputation only when rules order median / group_median / constant.
+- Unit conversion only via rules {col: {factor, target_unit}} -> new column
+  <col>_<target>, original column preserved.
+- Provenance written by the pipeline:
+  - data/<name>_cleaned.csv keeps `_row_id` (1-based original row number) and
+    `_flag_outlier_<col>` (0/1) columns for flagged columns;
+  - evidence/case_rules.json      rules actually used;
+  - evidence/change_log.jsonl     one entry per action (rule, reason, counts, row ids);
+  - evidence/cleaning_changes.csv cell-level ledger: table,row_id,column,original,
+    cleaned,rule_id,reason (missing tokens, sentinels, imputation, winsorizing);
+  - evidence/field_mapping.csv    table,column,role(id/group/measure/other),dtype,
+    unit,dictionary_description,outlier_flag_column;
+  - evidence/task_analysis.json   language, task keyword mentions, column-role design,
+    contract fields seen.
+- Row conservation is checked: raw rows - dropped rows = cleaned rows.
 
 ## 4. Task-to-design derivation
 

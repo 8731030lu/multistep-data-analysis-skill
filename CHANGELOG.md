@@ -1,55 +1,43 @@
 # Changelog
 
-## v2.1.1 — 2026-12-25
+## v2.2 — 2026-12-26
 
-Pre-submission hardening on top of v2.1 (no platform submission):
+Candidate rebuilt from the v2 baseline (platform best 76.67/100, attempt 172175)
+with strictly conditional additions only; v2 default behavior on inputs v2
+already handled is kept identical.
 
-- Outlier MAD gate: the MAD(3.5) criterion is applied only when
-  `mad >= 0.5 * iqr` (or IQR = 0); IQR(1.5) always applies. Synthetic v2
-  concrete/iris/wine cases keep 1/1/1 flags (and their sensitivity/statistics
-  unchanged); real UCI Concrete Slag flags drop 301 -> 2 (total 398 -> 99);
-  real Wine malic_acid 9 -> 3.
-- SQLite-only fallback: when /input has no tabular file but has SQLite
-  database(s), the largest table is loaded into a DataFrame and cleaned /
-  analyzed / plotted. CSV+DB cases are unchanged; DB-only smoke case (prose
-  SQL case_3) now completes with tables=1, figures=1 instead of partial.
-- Headerless CSV detection: if the first row is mostly numeric (e.g. raw
-  bezdekIris.data), read with header=None; column names are parsed from task
-  prose (`columns are ...`) when counts match, else `col_1..col_n`.
-- Mention matching: normalized column-name matching also handles concatenated
-  multi-word names (`sepallength` matches "sepal length").
-- Version labels bumped to v2.1.1.
-
-## v2.1 — 2026-12-25
-
-Minimal-revision candidate rebuilt from the v2 baseline (platform best score
-76.67/100, attempt 172175) after v3 (attempt 173326) scored 72.67. Keeps v2's
-default pipeline outputs and report volume unchanged; folds in only verified
-fixes that do not alter v2 core results:
-
-- `resources/result_schema.json`: fixed the invalid JSON placeholder (`[...]`
-  in the `figures.columns` example); the file now parses as valid JSON.
-- `finalize.py`: keeps v2 permissive contract discovery; adds parsing of fenced
-  ```json / ```yaml contract blocks, `required` / `optional` (and JSON-Schema
-  `properties`) grouping with optional fields marked required=false, aliases
-  `tables` / `data` / `datasets` / `dataset` / `cleaned_dataset_path` /
-  `key_figures` / `analysis_report` / `sql_query_results`, normalized-key
-  alias lookup, and optional-missing reporting. Missing required fields still
-  drive status to `partial`; missing optional fields no longer do.
-- `pipeline.py`: regression target inference gains a fuzzy token-overlap
-  fallback between the phrase after a predict/regress keyword and normalized
-  column-name tokens (fixes long real names such as "Concrete compressive
-  strength(MPa, megapascals)"); column-name heuristic runs before the
-  mentioned-column fallback. Outlier detection skips constant columns
-  (IQR=0 and MAD=0) and keeps v2's union rule otherwise. Default statistics,
-  figures and report length are unchanged from v2.
-- Version labels updated to v2.1.
-
-Not included (deliberately, after the v3 regression): regression coefficient
-CIs, Breusch-Pagan / VIF / residual normality checks, residual plots, outlier
-sensitivity analysis, table joins, automatic natural-language SQL, paired /
-categorical tests, one-hot regression, number-provenance table, `required`
-column in the report checklist.
+- `resources/result_schema.json`: fixed invalid JSON placeholder (`[...]` in
+  the figures.columns example).
+- `finalize.py`: keeps v2's permissive discovery and v2's behavior on every
+  input v2 already handled; adds:
+  * fenced ```json / ```yaml contract block parsing ONLY when the v2 line
+    scanner finds zero fields in that contract file;
+  * `required` / `optional` lists and JSON-Schema `properties` handling
+    (optional fields carry required=false; missing optional fields do not
+    force status=partial);
+  * extra artifact aliases (tables / data / datasets / dataset /
+    cleaned_dataset_path / key_figures / analysis_report / sql_query_results)
+    and normalized-key lookup, used only when a contract field is otherwise
+    missing.
+- `pipeline.py`:
+  * regression target: v2 selection is kept; a conditional correction replaces
+    it only when the selected column shares < 50% of its tokens with the phrase
+    after a predict/regress keyword while another column matches that phrase
+    (fixes long names such as "Concrete compressive strength(MPa, megapascals)"
+    without changing v2-shaped cases);
+  * SQLite-only fallback: if no tabular file is present, the largest table of
+    the available SQLite database is loaded as the primary table (CSV+DB
+    inputs are untouched);
+  * headerless CSV detection: if the first row is mostly numeric (>= 2 numeric
+    cells and >= 50%), read with header=None; column names are parsed from
+    task.md "columns are ..." prose when the count matches, else col_1..col_n.
+- Deliberately NOT included (reverted from v2.1/v2.1.1): adaptive MAD outlier
+  gate (v2 IQR union MAD rule kept exactly), n-gram column mention matching
+  (v2 matching kept exactly), finalize explicit-container override (v2
+  permissive discovery kept exactly), and all v3-only features.
+- Local golden diff: all v2-shaped cases (v1 x5, v2 x4, v3-shaped 5 except
+  conditional improvements, example) keep identical core outputs/report text
+  (only timestamps/paths/version string differ).
 
 ## v2 — 2026-12-20
 

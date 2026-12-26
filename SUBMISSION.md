@@ -1,22 +1,15 @@
 # SUBMISSION — 多步骤科研数据分析 Skill
 
-### v2.1.1 加固（2026-12-25，提交前预检修复）
+## v2.2 更新说明（基于 v2 基线的条件增量，2026-12-26）
 
-- **异常值 MAD 自适应门控**：仅当 `mad >= 0.5*iqr`（或 `iqr=0`）时才启用 MAD(3.5) 规则，IQR(1.5) 始终生效。合成 v2 三用例异常值标记数保持 1/1/1，真实 UCI Concrete 的 `Blast Furnace Slag` 误标 301→2 行（全表 398→99），真实 Wine 仅 `malic_acid` 9→3。
-- **SQLite-only 回退**：无表格文件但存在 SQLite 数据库时，取最大表作为主分析表走清洗/统计/作图；CSV+DB 并存用例不受影响。仅含 `wine.db` 的 v3 prose_sql 用例从 partial 变为 complete（tables=1, figures=1）。
-- **无表头 CSV 检测与列名规范化**：首行多数为数值时按无表头读取，列名优先从 `task.md` 的 “columns are …” 解析（数量匹配时），否则 `col_1..col_n`；列名提及匹配支持连写形式（`sepallength` ↔ “sepal length”），不再把 4 个数值列全部当成被点名指标。
-- 本地复验：18 用例回归、fresh-dir 隔离运行、3 种 Iris 变体（空格表头/连写表头/无表头）、DB-only 冒烟与 finalize 幂等全部通过。
+背景：v2（#172175，76.67）是当前最佳；v3（#173326，72.67）与 v2.1.1（#181007，69.67）的默认行为改动均未提升平台分数。v2.2 直接以 v2 代码为基线，只保留“仅当 v2 失败/未覆盖时才触发”的条件增量：
 
-## v2.1 更新说明（最小修订，基于 v2 基线）
+1. `result_schema.json` 修复非法 JSON 占位（纯合规）；
+2. `finalize.py`：保留 v2 的宽松发现与已能解析字段的行为；仅当某契约文件用 v2 行扫描得到 0 字段时才解析 fenced JSON/YAML；新增 required/optional 列表与 JSON-Schema properties（可选字段缺失不降级）；仅当契约字段原本缺失时用新增别名/规范化键名回填；
+3. `pipeline.py`：保留 v2 回归目标选择，仅当所选列与“predict/regress”后短语 token 重叠 <50% 且有更匹配列时才替换（真实长列名 Concrete 目标修正）；无表格文件且存在 SQLite 时装载最大表作为主表；首行多数为数值时按无表头 CSV 读取并从 task 的 “columns are …” 解析列名；
+4. 明确撤销 v2.1/v2.1.1 的异常值 MAD 门控、n-gram 列名匹配、finalize 显式容器覆盖与 case_id 强制 checklist，异常值规则与列名匹配保持 v2 原样。
 
-v2 提交（attempt 172175）得分 76.67/100，为目前最佳；v3（attempt 173326）因默认输出膨胀与新增回归系数 CI 的零宽度数值 bug 回落至 72.67。v2.1 直接回退到 v2 代码基线，只保留已通过本地验证、且不改变 v2 默认统计结果的最小修复：
-
-1. **修复 `resources/result_schema.json` 非法 JSON**（v2 中 `figures.columns` 示例的 `[...]` 占位导致解析失败）。
-2. **finalize.py 契约发现**：保留 v2 的宽松发现逻辑；新增 fenced ```` ```json/```yaml ```` 契约块解析、`{"required":[...],"optional":[...]}` 与 JSON-Schema `properties` 分组（可选字段记 `required=false`，缺失不降级）、`tables/data/dataset/cleaned_dataset_path/key_figures/analysis_report/sql_query_results` 别名与规范化键名回退。
-3. **pipeline.py 回归目标识别**：新增“关键词后短语 vs 列名 token 重叠”的模糊回退层，修复真实 UCI Concrete 数据下目标被误选为 `Fly Ash` 的问题（现正确选中 `Concrete compressive strength(MPa, megapascals)`）；列名启发式提前到“被提及列”回退之前；异常值检测仅跳过常数/哨兵列（IQR=0 且 MAD=0），其余保持 v2 的并集规则与报告体量。
-4. **未引入 v3 的默认新增能力**：回归系数 CI、Breusch-Pagan/VIF/残差正态、残差图、异常值敏感性、表 join、自然语言自动 SQL、配对/卡方、one-hot 回归、数字溯源表与 checklist 的 `required` 列均不进入默认路径。
-
-**v2.1 本地验证摘要**：合成用例（v1×5、v2×4、v3×5）与内置 example 全部按预期通过；与 v2 在 v2 形态合成用例上核心数值逐项一致（Concrete R²=0.6903、Iris Kruskal p、Wine ANOVA p 相同），报告长度与 v2 持平；真实 UCI 数据冒烟：Iris 契约字段 1→8 且 complete，Wine 8 字段 + SQL 结果一致，Concrete 目标正确、回归 complete、契约字段全部解析并回填（缺失可选项 `notes` 不降级）；finalize 连续两次运行幂等。
+本地黄金对比：v2 形态用例核心输出/报告文本（除时间戳、路径、版本号）与 v2 完全一致；真实数据/条件用例：真实 Iris 契约 1→8 字段、真实 Concrete 目标修正且 complete、仅 DB 的 prose_sql 用例由 partial→complete；18 用例全量回归与 finalize 幂等通过。尚未提交平台。
 
 ## v2 更新说明（相对 v1 的改进）
 

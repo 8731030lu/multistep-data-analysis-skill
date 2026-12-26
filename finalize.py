@@ -47,11 +47,6 @@ def read_text(path):
         return f.read()
 
 
-WRAPPER_KEYS = ("output_contract", "outputContract", "contract", "required_outputs",
-                "result_fields", "required_fields", "optional_fields", "fields",
-                "outputs", "deliverables", "properties", "required", "optional")
-
-
 def add_fields(fields, name, desc="", source="", required=True):
     name = str(name).strip().strip("`*\"' ")
     if not name or len(name) > 80 or " " in name:
@@ -70,21 +65,14 @@ def add_fields(fields, name, desc="", source="", required=True):
 
 def fields_from_json_obj(obj, fields, source, required=True):
     if isinstance(obj, dict):
-        req_names = None
-        if isinstance(obj.get("required"), list):
-            req_names = {str(x) for x in obj["required"] if isinstance(x, str)}
-        if isinstance(obj.get("properties"), dict):
-            for pk, pv in obj["properties"].items():
-                desc = pv if isinstance(pv, str) else json.dumps(pv, ensure_ascii=False, default=str)
-                is_req = bool(required) and (req_names is None or str(pk) in req_names)
-                add_fields(fields, pk, desc, source, required=is_req)
+        # wrappers commonly used by contract documents
         for wrap in ("output_contract", "outputContract", "contract", "required_outputs",
                      "result_fields", "required_fields", "optional_fields", "fields",
                      "outputs", "deliverables"):
             if isinstance(obj.get(wrap), (dict, list)):
                 fields_from_json_obj(obj[wrap], fields, source,
                                      required=bool(required) and wrap != "optional_fields")
-        if isinstance(obj.get("required"), list) and not isinstance(obj.get("properties"), dict):
+        if isinstance(obj.get("required"), list):
             for nm in obj["required"]:
                 if isinstance(nm, str):
                     add_fields(fields, nm, "", source, required=required)
@@ -92,9 +80,17 @@ def fields_from_json_obj(obj, fields, source, required=True):
             for nm in obj["optional"]:
                 if isinstance(nm, str):
                     add_fields(fields, nm, "", source, required=False)
+        if isinstance(obj.get("properties"), dict):
+            req_names = {str(x) for x in obj["required"]} if isinstance(obj.get("required"), list) else None
+            for pk, pv in obj["properties"].items():
+                desc = pv if isinstance(pv, str) else json.dumps(pv, ensure_ascii=False, default=str)
+                is_req = bool(required) and (req_names is None or str(pk) in req_names)
+                add_fields(fields, pk, desc, source, required=is_req)
+        skip = ("output_contract", "outputContract", "contract", "required_outputs",
+                "result_fields", "required_fields", "optional_fields", "fields",
+                "outputs", "deliverables", "properties", "required", "optional")
         for k, v in obj.items():
-            if str(k).startswith("_") or k in WRAPPER_KEYS or k in ("type", "additionalProperties",
-                                                                    "$schema"):
+            if str(k).startswith("_") or k in skip:
                 continue
             desc = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
             add_fields(fields, k, desc, source, required=required)
@@ -108,51 +104,12 @@ def fields_from_json_obj(obj, fields, source, required=True):
                            required=bool(required) and not bool(item.get("optional")))
 
 
-def _parse_fence(lines, fields, source):
-    """Parse a fenced code block inside a contract document: JSON first, then
-    top-level `key: value` lines (YAML-like)."""
-    block = "\n".join(lines).strip()
-    if not block:
-        return
-    try:
-        obj = json.loads(block)
-        if isinstance(obj, (dict, list)):
-            fields_from_json_obj(obj, fields, source)
-            return
-    except Exception:
-        pass
-    for ln in lines:
-        if not ln.strip() or ln[:1].isspace():
-            continue
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*[:：]\s*(.*)$", ln.strip())
-        if m:
-            add_fields(fields, m.group(1), m.group(2).strip().strip("\"'"), source)
-
-
 def fields_from_text(text, fields, source):
     """Markdown / plain-text contract: look for field-ish tokens in the whole
-    document, preferring lines under output/contract headings, bullet lists
-    and fenced JSON/YAML code blocks."""
+    document, preferring lines under output/contract headings and bullet lists."""
     lines = text.splitlines()
     in_section = False
-    in_fence = False
-    fence_lines = []
-    doc_is_contract = any(k in text.lower() for k in
-                          ("output", "contract", "deliverable", "输出", "契约", "字段"))
     for ln in lines:
-        if ln.strip().startswith("```"):
-            if not in_fence:
-                in_fence = True
-                fence_lines = []
-            else:
-                in_fence = False
-                if in_section or doc_is_contract:
-                    _parse_fence(fence_lines, fields, source)
-                fence_lines = []
-            continue
-        if in_fence:
-            fence_lines.append(ln)
-            continue
         low = ln.lower()
         if re.match(r"^\s*#{1,6}\s+", ln):
             in_section = any(k in low for k in ("output", "contract", "deliverable", "field",
@@ -166,39 +123,41 @@ def fields_from_text(text, fields, source):
         if m:
             add_fields(fields, m.group(1), m.group(2) or "", source)
             continue
-        # plain form: field_name: description
-        m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*[:：]\s*(.+)$", ln)
-        if m and m.group(1).lower() not in ("note", "notes", "example", "task", "source",
-                                             "format", "warning", "tip", "description",
-                                             "title", "input", "output", "input_files"):
-            add_fields(fields, m.group(1), m.group(2), source)
-            continue
         # inline backticked names on a contract-ish line
         for tok in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", ln):
             add_fields(fields, tok, ln.strip()[:200], source)
 
 
-EXPLICIT_CONTAINERS = ("output_contract", "outputContract", "contract",
-                       "result_fields", "required_fields", "output_fields",
-                       "expected_output", "expected_outputs", "deliverables",
-                       "output_contract_fields", "outputs", "fields",
-                       "required", "optional", "properties")
-
-
-def fields_from_case_json(obj, fields, source):
-    """case.json: explicit contract containers win; only when none exist fall
-    back to v2's permissive top-level key discovery."""
-    if isinstance(obj, dict):
-        explicit = [k for k in EXPLICIT_CONTAINERS if isinstance(obj.get(k), (dict, list))]
-        if explicit:
-            fields_from_json_obj({k: obj[k] for k in explicit}, fields, source)
-            cid = obj.get("case_id")
-            if isinstance(cid, str):
-                add_fields(fields, "case_id", "identical to case.json case_id", source)
-        else:
-            fields_from_json_obj(obj, fields, source)
-    elif isinstance(obj, list):
-        fields_from_json_obj(obj, fields, source)
+def _parse_fenced_blocks(text, fields, source):
+    """Parse fenced ```json / ```yaml blocks in a contract document. Used only
+    when the v2 line scanner found zero fields in that file."""
+    in_fence = False
+    fence_lines = []
+    for ln in text.splitlines():
+        if ln.strip().startswith("```"):
+            if not in_fence:
+                in_fence = True
+                fence_lines = []
+            else:
+                in_fence = False
+                block = "\n".join(fence_lines).strip()
+                if block:
+                    try:
+                        obj = json.loads(block)
+                        if isinstance(obj, (dict, list)):
+                            fields_from_json_obj(obj, fields, source)
+                            continue
+                    except Exception:
+                        pass
+                    for fl in fence_lines:
+                        if not fl.strip() or fl[:1].isspace():
+                            continue
+                        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*[:：]\s*(.*)$", fl.strip())
+                        if m:
+                            add_fields(fields, m.group(1), m.group(2).strip().strip("\"'"), source)
+            continue
+        if in_fence:
+            fence_lines.append(ln)
 
 
 def discover_contract(case_dir):
@@ -211,7 +170,7 @@ def discover_contract(case_dir):
             try:
                 obj = load_json(p)
                 sub = {}
-                fields_from_case_json(obj, sub, name)
+                fields_from_json_obj(obj, sub, name)
                 for k, v in sub.items():
                     if k not in fields:
                         fields[k] = v
@@ -238,8 +197,11 @@ def discover_contract(case_dir):
                             fields[k] = v
                     sources.append(rel)
                 elif fn.lower().endswith((".md", ".txt", ".yaml", ".yml", ".rst")):
+                    text = read_text(p)
                     sub = {}
-                    fields_from_text(read_text(p), sub, rel)
+                    fields_from_text(text, sub, rel)
+                    if not sub:
+                        _parse_fenced_blocks(text, sub, rel)
                     for k, v in sub.items():
                         if k not in fields:
                             fields[k] = v

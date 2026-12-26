@@ -797,18 +797,11 @@ def bh_adjust(pvals):
 
 
 def extract_mentioned_columns(text, columns):
-    """Columns whose name (or underscore->space form, or concatenated multi-word
-    form such as sepallength vs 'sepal length') appears as a token in the text."""
+    """Columns whose name (or underscore->space form) appears as a token in the text."""
     low = (text or "").lower()
     if not low:
         return []
     norm = re.sub(r"[_\-]+", " ", low)
-    toks = re.findall(r"[a-z0-9]+", low)
-    ngrams = set()
-    for i in range(len(toks)):
-        for k in (1, 2, 3):
-            if i + k <= len(toks):
-                ngrams.add("".join(toks[i:i + k]))
     out = []
     for c in columns:
         cl = str(c).strip().lower()
@@ -817,12 +810,7 @@ def extract_mentioned_columns(text, columns):
         cn = re.sub(r"[_\-]+", " ", cl)
         pat = r"(?<![a-z0-9])" + re.escape(cl) + r"(?![a-z0-9])"
         patn = r"(?<![a-z0-9])" + re.escape(cn) + r"(?![a-z0-9])"
-        hit = re.search(pat, low) or (cn != cl and re.search(patn, norm))
-        if not hit:
-            compact = re.sub(r"[^a-z0-9]+", "", cl)
-            if len(compact) >= 4 and compact in ngrams:
-                hit = True
-        if hit:
+        if re.search(pat, low) or (cn != cl and re.search(patn, norm)):
             out.append(c)
     return out
 
@@ -1279,26 +1267,16 @@ def clean_table(df, meta, run, mentions, dictionary):
         iqr = q3 - q1
         med = s.median()
         mad = (s - med).abs().median()
-        iqr_ok = iqr > 0
-        mad_ok = mad > 0 and (not iqr_ok or mad >= 0.5 * iqr)
-        if not iqr_ok and not mad_ok:
-            continue  # constant-ish column: outlier flags are meaningless
-
-        def _is_outlier(v):
-            if isinstance(v, float) and math.isnan(v):
-                return False
-            iqr_out = iqr_ok and (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr)
-            mad_out = mad_ok and abs(v - med) > 3.5 * 1.4826 * mad
-            return bool(iqr_out or mad_out)
-
-        flags = df[col].map(_is_outlier)
+        flags = df[col].map(lambda v: False if (isinstance(v, float) and math.isnan(v))
+                            else (v < q1 - 1.5 * iqr or v > q3 + 1.5 * iqr or
+                                  (mad > 0 and abs(v - med) > 3.5 * 1.4826 * mad)))
         n_flags = int(flags.sum())
         if n_flags:
             df["_flag_outlier_" + col] = flags.astype(int).values
             row_ids = [int(x) for x in df.loc[flags, "_row_id"].tolist()]
             outlier_report[col] = {"n_flags": n_flags, "row_ids": row_ids[:500],
                                    "row_ids_total": n_flags,
-                                   "method": "IQR(1.5) union MAD(3.5), MAD only when mad >= 0.5*IQR"}
+                                   "method": "IQR(1.5) union MAD(3.5)"}
     rep["outliers"] = outlier_report
     action = rules.get("outlier_action") or "keep"
     if outlier_report and action in ("drop", "cap"):
@@ -1308,8 +1286,6 @@ def clean_table(df, meta, run, mentions, dictionary):
             s = df[col].dropna()
             q1, q3 = s.quantile(0.25), s.quantile(0.75)
             iqr = q3 - q1
-            if iqr <= 0:
-                continue
             lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
             if action == "drop":
                 mask = (df[col] < lo) | (df[col] > hi)
@@ -1481,7 +1457,7 @@ def pick_measure_cols(df, task_text, rules, limit=8, exclude=None):
     return cands[:limit]
 
 
-def infer_regression_target(df, run, task_text, case):
+def _infer_regression_target_base(df, run, task_text, case):
     """Decide the regression target: explicit config first, then target columns
     named near a predict/regress keyword in the task, then any column named in
     the task, then name heuristics, then the last numeric non-ID column."""
@@ -1505,36 +1481,6 @@ def infer_regression_target(df, run, task_text, case):
                 seg = text[m.end():m.end() + 100].lower().replace("_", " ")
                 if re.search(r"(?<![a-z0-9])" + re.escape(cn) + r"(?![a-z0-9])", seg):
                     return c
-    # fuzzy token overlap: phrase right after a predict/regress keyword vs
-    # normalized column-name tokens (handles long real names with units, e.g.
-    # "concrete compressive strength" -> "Concrete compressive strength(MPa, ...)")
-    stop_toks = {"of", "in", "a", "an", "the", "component", "kg", "mixture",
-                 "mpa", "megapascals", "day", "days", "per", "and", "or", "to", "by"}
-    best_fuzzy = None
-    for kw in kws:
-        for m in re.finditer(re.escape(kw), text, re.IGNORECASE):
-            seg = text[m.end():m.end() + 80].lower()
-            seg_tokens = set(re.findall(r"[a-z0-9]+", seg))
-            for c in cands:
-                ctoks = [t for t in re.findall(r"[a-z0-9]+", str(c).lower())
-                         if t not in stop_toks]
-                if not ctoks:
-                    continue
-                hit = sum(1 for t in ctoks if t in seg_tokens)
-                frac = hit / len(ctoks)
-                single_ok = (len(ctoks) == 1 and hit == 1 and
-                             re.search(r"(?<![a-z0-9])" + re.escape(ctoks[0]) + r"(?![a-z0-9])", seg))
-                if hit >= 2 or (len(ctoks) <= 2 and single_ok):
-                    score = (m.start(), -frac)
-                    if best_fuzzy is None or score < best_fuzzy[0]:
-                        best_fuzzy = (score, c)
-    if best_fuzzy is not None:
-        return best_fuzzy[1]
-    for c in df.columns:
-        if str(c).startswith("_"):
-            continue
-        if re.search(r"(target|response|strength|outcome|label|目标|标签)\b", str(c), re.IGNORECASE):
-            return c
     if mentioned:
         return mentioned[-1]
     m = re.search(r"\b(?:predict|model|regress)\s+(\w+)", text, re.IGNORECASE)
@@ -1546,6 +1492,53 @@ def infer_regression_target(df, run, task_text, case):
         if re.search(r"(target|response|strength|y)\b", str(c), re.IGNORECASE):
             return c
     return cands[-1] if cands else None
+
+
+def infer_regression_target(df, run, task_text, case):
+    """v2 base selection plus a conservative conditional correction: if the
+    selected column shares no significant tokens with the phrase after a
+    predict/regress keyword while another numeric column does, prefer that one."""
+    base = _infer_regression_target_base(df, run, task_text, case)
+    try:
+        text = task_text or ""
+        cands = measure_candidates(df)
+        kws = ("predict", "prediction", "regress", "fit", "estimate", "model",
+               "预测", "回归", "拟合", "估计", "模型")
+        stop_toks = {"of", "in", "a", "an", "the", "component", "kg", "mixture",
+                     "mpa", "megapascals", "day", "days", "per", "and", "or", "to", "by"}
+
+        def _toks(name):
+            return [t for t in re.findall(r"[a-z0-9]+", str(name).lower())
+                    if t not in stop_toks]
+
+        base_toks = set(_toks(base)) if base is not None else set()
+        best_fuzzy, best_seg = None, ""
+        for kw in kws:
+            for m in re.finditer(re.escape(kw), text, re.IGNORECASE):
+                seg = text[m.end():m.end() + 80].lower()
+                seg_tokens = set(re.findall(r"[a-z0-9]+", seg))
+                for c in cands:
+                    ctoks = _toks(c)
+                    if not ctoks:
+                        continue
+                    hit = sum(1 for t in ctoks if t in seg_tokens)
+                    frac = hit / len(ctoks)
+                    single_ok = (len(ctoks) == 1 and hit == 1 and
+                                 re.search(r"(?<![a-z0-9])" + re.escape(ctoks[0]) + r"(?![a-z0-9])", seg))
+                    if hit >= 2 or (len(ctoks) <= 2 and single_ok):
+                        score = (m.start(), -frac)
+                        if best_fuzzy is None or score < best_fuzzy[0]:
+                            best_fuzzy = (score, c)
+                            best_seg = seg
+        if best_fuzzy is not None and best_fuzzy[1] != base:
+            seg_tokens = set(re.findall(r"[a-z0-9]+", best_seg))
+            base_hit = sum(1 for t in base_toks if t in seg_tokens)
+            base_frac = base_hit / len(base_toks) if base_toks else 0.0
+            if base_frac < 0.5:
+                return best_fuzzy[1]
+    except Exception:
+        pass
+    return base
 
 
 def descriptive(df, group_col=None, measure_cols=None):
@@ -1892,7 +1885,7 @@ def build_report(case, task_text, tables_rep, stats, figs, db_results, qc, run):
     lines.append("# " + t("Analysis report", "分析报告"))
     lines.append("")
     lines.append(f"- case_id: `{case.get('case_id', 'UNKNOWN')}`")
-    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.1.1', '流水线 v2.1.1')}, seed {run.seed})")
+    lines.append(f"- {t('generated', '生成时间')}: {now_iso()} ({t('pipeline v2.2', '流水线 v2.2')}, seed {run.seed})")
     lines.append("")
     lines.append("## 1. " + t("Objective", "研究目标"))
     obj = case.get("title") or case.get("task") or (task_text.strip().splitlines()[0] if task_text else "")
@@ -2233,7 +2226,7 @@ def assemble_result(case, task_text, tables_rep, stats, figs, db_results, qc, ru
             "cleaning_changes": "evidence/cleaning_changes.csv",
             "qc": qc,
             "environment": run.env,
-            "pipeline": "pipeline.py v2.1.1",
+            "pipeline": "pipeline.py v2.2",
         },
         "uncertainty": [str(d) for d in (stats.get("design", {}) or {}).get("needs_decision", [])],
         "anomalies": run.anomalies,
